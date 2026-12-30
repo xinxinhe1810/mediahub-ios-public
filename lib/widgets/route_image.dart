@@ -40,6 +40,8 @@ class _RouteImageState extends State<RouteImage> {
   WebViewController? _webCtrl;
   Uint8List? _webBytes;
   bool _webBusy = false;
+  bool _webSlotHeld = false;
+  int _resolveSeq = 0;
   DateTime? _t0;
   bool _reported = false;
 
@@ -55,6 +57,12 @@ class _RouteImageState extends State<RouteImage> {
   void didUpdateWidget(covariant RouteImage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.url != oldWidget.url || widget.src != oldWidget.src) {
+      _resolveSeq++;
+      _webTimer?.cancel();
+      _webCtrl = null;
+      _webBusy = false;
+      _webBytes = null;
+      _releaseWebSlot();
       _cur = widget.url;
       _failed = false;
       _loaded = false;
@@ -68,8 +76,9 @@ class _RouteImageState extends State<RouteImage> {
 
   Future<void> _resolveRoute() async {
     if (_route.isNotEmpty) return;
+    final seq = ++_resolveSeq;
     final manual = await RoutePrefs.manualImg(widget.src);
-    if (!mounted) return;
+    if (!mounted || seq != _resolveSeq) return;
     if (manual != null && !widget.url.contains('/files/')) {
       final next = manual == 'proxy' ? _fallback(widget.url) : _withoutDirect(widget.url);
       if (next.isNotEmpty && mounted) {
@@ -85,7 +94,7 @@ class _RouteImageState extends State<RouteImage> {
       }
     }
     final r = await MediaHubApi.instance.imageRoute(widget.src, widget.url);
-    if (mounted && _route.isEmpty) {
+    if (mounted && seq == _resolveSeq && _route.isEmpty) {
       setState(() {
         _route = r;
         _t0 = DateTime.now();
@@ -114,13 +123,16 @@ class _RouteImageState extends State<RouteImage> {
     await RoutePrefs.setManualImg(widget.src, null);
     if (!mounted) return;
     MediaHubApi.clearImageRouteCache(widget.src);
+    _webTimer?.cancel();
+    _webCtrl = null;
+    _webBusy = false;
+    _webBytes = null;
+    _releaseWebSlot();
     setState(() {
       _cur = widget.url;
       _route = MediaHubApi.localImageRoute(_cur);
       _loaded = false;
       _failed = false;
-      _webBytes = null;
-      _webBusy = false;
       _t0 = null;
       _reported = false;
     });
@@ -133,13 +145,16 @@ class _RouteImageState extends State<RouteImage> {
     await RoutePrefs.setManualImg(widget.src, target);
     if (!mounted) return;
     final next = target == 'proxy' ? _fallback(widget.url) : _withoutDirect(widget.url);
+    _webTimer?.cancel();
+    _webCtrl = null;
+    _webBusy = false;
+    _webBytes = null;
+    _releaseWebSlot();
     setState(() {
       _route = target;
       if (next.isNotEmpty) _cur = next;
       _loaded = false;
       _failed = false;
-      _webBytes = null;
-      _webBusy = false;
       _t0 = DateTime.now();
       _reported = false;
     });
@@ -179,7 +194,8 @@ class _RouteImageState extends State<RouteImage> {
   void dispose() {
     _slowTimer?.cancel();
     _webTimer?.cancel();
-    if (_webBusy) _activeWebViews = _activeWebViews > 0 ? _activeWebViews - 1 : 0;
+    _webBusy = false;
+    _releaseWebSlot();
     _webCtrl = null;
     super.dispose();
   }
@@ -259,6 +275,12 @@ class _RouteImageState extends State<RouteImage> {
 
   static int _activeWebViews = 0;
 
+  void _releaseWebSlot() {
+    if (!_webSlotHeld) return;
+    _webSlotHeld = false;
+    if (_activeWebViews > 0) _activeWebViews--;
+  }
+
   Future<void> _startWebView() async {
     if (_webBusy || !mounted || _webBytes != null) return;
     _webBusy = true;
@@ -275,6 +297,7 @@ class _RouteImageState extends State<RouteImage> {
       return;
     }
     _activeWebViews++;
+    _webSlotHeld = true;
     _route = 'webview';
     final url = MediaHubApi.imageUrl(widget.url);
     try {
@@ -298,13 +321,14 @@ class _RouteImageState extends State<RouteImage> {
                 }
                 _webTimer?.cancel();
                 _webCtrl = null;
-                _activeWebViews = _activeWebViews > 0 ? _activeWebViews - 1 : 0;
+                _webBusy = false;
+                _releaseWebSlot();
                 return;
               }
             } catch (_) {}
             _webFailed();
           },
-          onWebResourceError: (_) => _webFailed(),
+          onWebResourceError: (e) { if (e.isForMainFrame ?? true) _webFailed(); },
         ));
       _webCtrl = c;
       c.loadRequest(Uri.parse(url));
@@ -315,7 +339,7 @@ class _RouteImageState extends State<RouteImage> {
       _webBusy = false;
       _route = 'proxy';
       _failed = true;
-      _activeWebViews = _activeWebViews > 0 ? _activeWebViews - 1 : 0;
+      _releaseWebSlot();
     }
   }
 
@@ -324,8 +348,8 @@ class _RouteImageState extends State<RouteImage> {
     if (!_webBusy && _failed) return;
     _webTimer?.cancel();
     _webCtrl = null;
-    if (_webBusy) _activeWebViews = _activeWebViews > 0 ? _activeWebViews - 1 : 0;
-    setState(() {
+    _releaseWebSlot();
+    if (mounted) setState(() {
       _webBusy = false;
       _failed = true;
     });

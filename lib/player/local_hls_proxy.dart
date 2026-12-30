@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 /// App 内本地 HLS 代理：
 /// - 播放器只访问 127.0.0.1，由代理带 Referer/UA 向上游（NAS 代理或源站 CDN）取流
@@ -26,6 +27,7 @@ class LocalHlsProxy {
   static String? cacheDirOverride;
   Directory? _diskDir;
   bool _diskChecked = false;
+  String _token = '';
   static const _maxCacheBytes = 80 * 1024 * 1024;
   static const _maxDiskBytes = 200 * 1024 * 1024;
 
@@ -46,6 +48,8 @@ class LocalHlsProxy {
     if (_starting != null) return _starting;
     _starting = () async {
       final s = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final rnd = Random.secure();
+      _token = base64Url.encode(List<int>.generate(16, (_) => rnd.nextInt(256)));
       _server = s;
       s.listen(_handle, onError: (_) {});
     }().whenComplete(() => _starting = null);
@@ -56,8 +60,26 @@ class LocalHlsProxy {
 
   String _wrap(String absoluteUrl, Map<String, String> headers) {
     final k = _key(absoluteUrl);
+    if (_headers.length >= 1024) {
+      _headers.remove(_headers.keys.first);
+    }
     _headers[k] = Map<String, String>.from(headers);
-    return 'http://127.0.0.1:${_server!.port}/p/$k';
+    return 'http://127.0.0.1:${_server!.port}/p/$_token/$k';
+  }
+
+  void _putMemory(String upstream, List<int> bytes, String ct) {
+    if (_segCache.containsKey(upstream)) _cacheBytes -= _segCache[upstream]!.length;
+    _segCache.remove(upstream);
+    _segCache[upstream] = bytes;
+    _segType[upstream] = ct;
+    _cacheBytes += bytes.length;
+    while (_cacheBytes > _maxCacheBytes && _segCache.isNotEmpty) {
+      final oldest = _segCache.keys.first;
+      final old = _segCache.remove(oldest)!;
+      _segType.remove(oldest);
+      _cacheBytes -= old.length;
+      if (oldest == upstream) break;
+    }
   }
 
   /// 把播放器的 m3u8 地址包一层本地代理；非 m3u8 或启动失败返回原地址。
@@ -159,14 +181,22 @@ class LocalHlsProxy {
   Future<void> _handle(HttpRequest req) async {
     try {
       final path = req.uri.path;
-      if (!path.startsWith('/p/')) {
+      final seg = path.split('/');
+      // /p/<session token>/<key>
+      if (seg.length != 4 || seg[1] != 'p' || seg[2] != _token || _token.isEmpty) {
         req.response.statusCode = HttpStatus.notFound;
         await req.response.close();
         return;
       }
-      final k = path.substring(3);
+      final k = seg[3];
+      if (!_headers.containsKey(k)) {
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+        return;
+      }
       final upstream = utf8.decode(base64Url.decode(k));
       final headers = _headers[k] ?? const <String, String>{};
+      var acquired = false;
       final range = req.headers.value(HttpHeaders.rangeHeader);
       final isFullGet = (req.method == 'GET' && range == null);
 
@@ -184,9 +214,7 @@ class LocalHlsProxy {
         if (disk != null && disk.isNotEmpty) {
           _diskHits++;
           _hits++;
-          _segCache[upstream] = disk;
-          _segType[upstream] = 'application/octet-stream';
-          _cacheBytes += disk.length;
+          _putMemory(upstream, disk, 'application/octet-stream');
           req.response.headers.set(HttpHeaders.contentTypeHeader, 'application/octet-stream');
           req.response.headers.set(HttpHeaders.contentLengthHeader, disk.length.toString());
           req.response.add(disk);
@@ -194,17 +222,24 @@ class LocalHlsProxy {
           return;
         }
       }
+      final waitUntil = DateTime.now().add(const Duration(seconds: 15));
       while (_activeFetches >= maxConcurrentFetches) {
-        await Future<void>.delayed(const Duration(milliseconds: 30));
+        if (DateTime.now().isAfter(waitUntil)) {
+          req.response.statusCode = HttpStatus.serviceUnavailable;
+          await req.response.close();
+          return;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 40));
       }
       _activeFetches++;
-      final client = HttpClient();
+      acquired = true;
+      final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
       try {
-        final upReq = await client.getUrl(Uri.parse(upstream));
+        final upReq = await client.getUrl(Uri.parse(upstream)).timeout(const Duration(seconds: 6));
         headers.forEach((name, value) => upReq.headers.set(name, value));
         if (range != null) upReq.headers.set(HttpHeaders.rangeHeader, range);
-        final upResp = await upReq.close();
-        final bytes = await upResp.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
+        final upResp = await upReq.close().timeout(const Duration(seconds: 8));
+        final bytes = await upResp.fold<List<int>>(<int>[], (a, b) => a..addAll(b)).timeout(const Duration(seconds: 25));
         final ct = upResp.headers.contentType?.mimeType ?? 'application/octet-stream';
         var out = bytes;
 
@@ -239,15 +274,15 @@ class LocalHlsProxy {
         await req.response.close();
       } finally {
         client.close(force: true);
-        if (_activeFetches > 0) _activeFetches--;
+        if (acquired && _activeFetches > 0) _activeFetches--;
       }
     } catch (_) {
-      if (_activeFetches > 0) _activeFetches--;
       // 上游失败时尝试离线磁盘缓存
       if (req.method == 'GET') {
         try {
-          final k = req.uri.path.startsWith('/p/') ? req.uri.path.substring(3) : '';
-          final up = k.isEmpty ? '' : utf8.decode(base64Url.decode(k));
+          final parts = req.uri.path.split('/');
+          final k = parts.length == 4 ? parts[3] : '';
+          final up = (parts.length == 4 && parts[2] == _token && _headers.containsKey(k)) ? utf8.decode(base64Url.decode(k)) : '';
           final disk = up.isEmpty ? null : await _diskRead(up);
           if (disk != null && disk.isNotEmpty) {
             _diskHits++;

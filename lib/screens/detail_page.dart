@@ -238,6 +238,13 @@ class _DetailPageState extends State<DetailPage> {
         if (mounted && seq == _inlineSeq) _subCues = cues;
       }
     } catch (_) {
+      MediaHubApi.instance.reportRoute(widget.source.key, 'video', _inlineRoute,
+          DateTime.now().difference(t0).inMilliseconds, false);
+      try {
+        c.removeListener(_onInlineTick);
+        await c.dispose();
+      } catch (_) {}
+      if (_inlineCtrl == c) _inlineCtrl = null;
       if (mounted && seq == _inlineSeq) {
         setState(() {
           _inlineLoading = false;

@@ -57,8 +57,25 @@ class MhVideoController {
     try {
       await _initMediaKit();
     } catch (_) {
+      await _teardownMediaKit();
+      value.isInitialized = false;
+      value.hasError = false;
+      value.isPlaying = false;
+      value.position = Duration.zero;
+      value.duration = Duration.zero;
+      value.size = Size.zero;
       await _initAvPlayer();
     }
+  }
+
+  Future<void> _teardownMediaKit() async {
+    for (final s in _subs) {
+      try { await s.cancel(); } catch (_) {}
+    }
+    _subs.clear();
+    try { await _player?.dispose(); } catch (_) {}
+    _player = null;
+    _vc = null;
   }
 
   Future<void> _initMediaKit() async {
@@ -102,14 +119,14 @@ class MhVideoController {
     var playUrl = url;
     var playHeaders = headers;
     try {
-      final local = await LocalHlsProxy.instance.wrap(url, headers);
+      final local = await LocalHlsProxy.instance.wrap(url, headers).timeout(const Duration(seconds: 6));
       if (local != url) {
         playUrl = local;
         playHeaders = const {};
       }
     } catch (_) {}
-    await player.open(Media(playUrl, httpHeaders: playHeaders), play: false);
-    await ready.future.timeout(const Duration(seconds: 12), onTimeout: () => throw TimeoutException('media_kit init timeout'));
+    await player.open(Media(playUrl, httpHeaders: playHeaders), play: false).timeout(const Duration(seconds: 10));
+    await ready.future.timeout(const Duration(seconds: 10), onTimeout: () => throw TimeoutException('media_kit init timeout'));
     value.isInitialized = true;
     value.hasError = false;
     _notify();
@@ -131,7 +148,7 @@ class MhVideoController {
       value.size = v.size;
       _notify();
     });
-    await c.initialize();
+    await c.initialize().timeout(const Duration(seconds: 12));
     value.isInitialized = true;
     _notify();
   }
@@ -192,6 +209,9 @@ class MhVideoController {
     _subs.clear();
     try { await _player?.dispose(); } catch (_) {}
     try { await _fallback?.dispose(); } catch (_) {}
+    _player = null;
+    _vc = null;
+    _fallback = null;
     _listeners.clear();
   }
 }

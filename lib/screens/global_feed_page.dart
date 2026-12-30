@@ -42,6 +42,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
   final Set<int> _preferProxy = {};
   final Map<int, bool> _controllerProxy = {};
   final Set<int> _retrying = {};
+  final Map<int, int> _retryCount = {};
   Future<void> _prefetchChain = Future.value();
   final Map<int, Timer> _noticeTimers = {};
   late final PageController _pageController;
@@ -236,6 +237,12 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
     if (manual == 'proxy') fp = true;
     if (manual == 'direct') fp = false;
     final forceDirect = manual == 'direct';
+    if (manual != null) {
+      _prepared.remove(i);
+      _preparedProxy.remove(i);
+      _prepFutures.remove(i);
+      _prepFuturesProxy.remove(i);
+    }
     var c = _controllers[i];
     if (c != null && _controllerProxy[i] != fp) {
       _controllers.remove(i);
@@ -275,6 +282,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
           await created.dispose();
           return;
         }
+        _retryCount[i] = 0;
         final label = route == 'proxy' ? '代理' : (route == 'local' ? '本地' : 'CDN');
         setState(() {
           _controllers[i] = created;
@@ -322,10 +330,16 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
 
   void _scheduleRetry(int i) {
     if (_retrying.contains(i)) return;
+    final n = _retryCount[i] ?? 0;
+    if (n >= 3) {
+      if (mounted) setState(() => _notice[i] = '播放失败 · 点击重试');
+      return;
+    }
+    _retryCount[i] = n + 1;
     _retrying.add(i);
-    Future<void>.delayed(const Duration(milliseconds: 700), () async {
+    Future<void>.delayed(Duration(milliseconds: 700 + n * 800), () async {
       if (!mounted) return;
-      _preferProxy.add(i);
+      if (n >= 1) _preferProxy.add(i);
       final old = _controllers.remove(i);
       _controllerProxy.remove(i);
       _prepared.remove(i);
