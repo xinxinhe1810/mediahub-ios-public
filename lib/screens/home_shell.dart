@@ -1,0 +1,429 @@
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+
+import '../api/mediahub_api.dart';
+import '../data/sources.dart';
+import '../models/models.dart';
+import '../theme/tokens.dart';
+import 'agg_list_page.dart';
+import 'author_gallery_pages.dart';
+import 'global_feed_page.dart';
+import 'me_page.dart';
+import 'search_page.dart';
+import 'source_workspace.dart';
+
+class HomeShell extends StatefulWidget {
+  const HomeShell({super.key});
+
+  @override
+  State<HomeShell> createState() => _HomeShellState();
+}
+
+class _HomeShellState extends State<HomeShell> {
+  int _tab = 0;
+  List<SourceDef> _all = const [];
+  List<String> _groups = const [];
+  final List<String> _recent = ['av321', 'chengguo', '98t', 'dy'];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRemoteCatalog();
+  }
+
+  Future<void> _loadRemoteCatalog() async {
+    var list = <SourceDef>[];
+    try {
+      list = await MediaHubApi.instance.fetchUiSources();
+    } catch (_) {}
+    if (list.isEmpty) {
+      // 接口不可用时用 /api/src/all 的 enabled 标记过滤内置表，避免把已关闭源（如 myf）露出来
+      try {
+        final d = await MediaHubApi.instance.srcAll();
+        final enabled = <String>{};
+        for (final g in (d['groups'] is List ? d['groups'] as List : const [])) {
+          if (g is! Map) continue;
+          for (final it in (g['items'] is List ? g['items'] as List : const [])) {
+            if (it is Map && it['enabled'] == true) enabled.add('${it['key']}');
+          }
+        }
+        if (enabled.isNotEmpty) list = sources.where((s) => enabled.contains(s.key)).toList();
+      } catch (_) {}
+    }
+    if (list.isEmpty) list = sources.where((s) => s.key != 'myf').toList();
+    if (!mounted) return;
+    final groups = <String>[];
+    for (final s in list) {
+      if (!groups.contains(s.group)) groups.add(s.group);
+    }
+    setState(() {
+      _all = list;
+      _groups = groups;
+    });
+  }
+
+  Future<void> _pickSource() async {
+    if (_all.isEmpty) await _loadRemoteCatalog();
+    if (!mounted || _all.isEmpty) return;
+    final key = await showSourceSwitcher(
+      context,
+      currentKey: '',
+      recentKeys: _recent,
+      allSources: _all,
+      groups: _groups,
+    );
+    if (key == null || key.isEmpty || !mounted) return;
+    final next = _all.where((s) => s.key == key).firstOrNull;
+    if (next == null) return;
+    _recent.remove(key);
+    _recent.insert(0, key);
+    if (_recent.length > 4) _recent.removeLast();
+    if (next.key == 'gal') {
+      Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const GalleryPage()));
+      return;
+    }
+    Navigator.of(context).push(CupertinoPageRoute(
+      builder: (_) => _SourceHostPage(
+        source: next,
+        allSources: _all,
+        groups: _groups,
+        recent: _recent,
+      ),
+    ));
+  }
+
+  void _openSearch() {
+    Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const SearchPage()));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: IndexedStack(
+        index: _tab,
+        children: [
+          GlobalFeedPage(onOpenSources: _pickSource, onSearch: _openSearch),
+          AggListPage(kind: 'videos', onOpenSources: _pickSource, onSearch: _openSearch),
+          AggListPage(kind: 'images', onOpenSources: _pickSource, onSearch: _openSearch),
+          AggListPage(kind: 'posts', onOpenSources: _pickSource, onSearch: _openSearch),
+          const MePage(),
+        ],
+      ),
+      bottomNavigationBar: BottomNavigationBar(
+        currentIndex: _tab,
+        onTap: (i) => setState(() => _tab = i),
+        type: BottomNavigationBarType.fixed,
+        backgroundColor: Colors.white,
+        selectedItemColor: AppColors.brand,
+        unselectedItemColor: AppColors.text3,
+        selectedFontSize: 10,
+        unselectedFontSize: 10,
+        elevation: 8,
+        items: const [
+          BottomNavigationBarItem(icon: Icon(Icons.home_rounded), label: '推荐'),
+          BottomNavigationBarItem(icon: Icon(Icons.play_circle_outline_rounded), label: '视频'),
+          BottomNavigationBarItem(icon: Icon(Icons.photo_library_outlined), label: '图文'),
+          BottomNavigationBarItem(icon: Icon(Icons.forum_outlined), label: '帖子'),
+          BottomNavigationBarItem(icon: Icon(Icons.person_outline_rounded), label: '我的'),
+        ],
+      ),
+    );
+  }
+}
+
+/// 从全站 tab 进入单源页（保留来源切换 Sheet）。
+class _SourceHostPage extends StatefulWidget {
+  final SourceDef source;
+  final List<SourceDef> allSources;
+  final List<String> groups;
+  final List<String> recent;
+  const _SourceHostPage({
+    required this.source,
+    required this.allSources,
+    required this.groups,
+    required this.recent,
+  });
+
+  @override
+  State<_SourceHostPage> createState() => _SourceHostPageState();
+}
+
+class _SourceHostPageState extends State<_SourceHostPage> {
+  late SourceDef _source;
+  late List<String> _recent;
+
+  @override
+  void initState() {
+    super.initState();
+    _source = widget.source;
+    _recent = [...widget.recent];
+  }
+
+  Future<void> _openSwitcher() async {
+    final key = await showSourceSwitcher(
+      context,
+      currentKey: _source.key,
+      recentKeys: _recent,
+      allSources: widget.allSources,
+      groups: widget.groups,
+    );
+    if (key == null || key.isEmpty || !mounted) return;
+    final next = widget.allSources.where((s) => s.key == key).firstOrNull;
+    if (next == null) return;
+    setState(() {
+      _source = next;
+      _recent.remove(key);
+      _recent.insert(0, key);
+      if (_recent.length > 4) _recent.removeLast();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_source.key == 'gal') return const GalleryPage();
+    return SourceWorkspace(
+      key: ValueKey(_source.key),
+      source: _source,
+      onOpenSwitcher: _openSwitcher,
+    );
+  }
+}
+
+Future<String?> showSourceSwitcher(
+  BuildContext context, {
+  required String currentKey,
+  required List<String> recentKeys,
+  required List<SourceDef> allSources,
+  required List<String> groups,
+}) {
+  return showModalBottomSheet<String>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    barrierColor: const Color(0x70101816),
+    builder: (ctx) => _SourceSwitchSheet(
+      currentKey: currentKey,
+      recentKeys: recentKeys,
+      allSources: allSources,
+      groups: groups,
+    ),
+  );
+}
+
+class _SourceSwitchSheet extends StatefulWidget {
+  final String currentKey;
+  final List<String> recentKeys;
+  final List<SourceDef> allSources;
+  final List<String> groups;
+  const _SourceSwitchSheet({
+    required this.currentKey,
+    required this.recentKeys,
+    required this.allSources,
+    required this.groups,
+  });
+
+  @override
+  State<_SourceSwitchSheet> createState() => _SourceSwitchSheetState();
+}
+
+class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
+  String _query = '';
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _query.trim().toLowerCase();
+    final recent = widget.recentKeys
+        .map((k) => widget.allSources.where((s) => s.key == k).firstOrNull)
+        .whereType<SourceDef>()
+        .toList();
+    return DraggableScrollableSheet(
+      initialChildSize: .82,
+      minChildSize: .5,
+      maxChildSize: .94,
+      expand: false,
+      builder: (context, scrollController) {
+        return Container(
+          decoration: const BoxDecoration(
+            color: AppColors.bg,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.xxl)),
+          ),
+          child: Column(
+            children: [
+              const SizedBox(height: 8),
+              Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFC5D1CD),
+                  borderRadius: BorderRadius.circular(99),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 14, 12, 8),
+                child: Row(
+                  children: [
+                    const Text('切换来源', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+                    const Spacer(),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close_rounded, size: 20),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: CupertinoSearchTextField(
+                  controller: _controller,
+                  placeholder: '搜索来源，例如「短剧」「98」',
+                  onChanged: (v) => setState(() => _query = v),
+                  style: const TextStyle(fontSize: 14),
+                  backgroundColor: Colors.white,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Expanded(
+                child: ListView(
+                  controller: scrollController,
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+                  children: [
+                    if (q.isEmpty && recent.isNotEmpty) ...[
+                      const Padding(
+                        padding: EdgeInsets.fromLTRB(4, 10, 0, 8),
+                        child: Text('最近使用', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.text3)),
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final s in recent)
+                            _recentChip(s, selected: s.key == widget.currentKey),
+                        ],
+                      ),
+                    ],
+                    for (final group in widget.groups) ...[
+                      Builder(builder: (_) {
+                        final list = widget.allSources
+                            .where((s) => s.group == group)
+                            .where((s) => q.isEmpty || '${s.name}${s.key}${s.desc}'.toLowerCase().contains(q))
+                            .toList();
+                        if (list.isEmpty) return const SizedBox.shrink();
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(4, 18, 0, 8),
+                              child: Text(group, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.text3)),
+                            ),
+                            GridView.builder(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              itemCount: list.length,
+                              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: 2,
+                                mainAxisSpacing: 8,
+                                crossAxisSpacing: 8,
+                                mainAxisExtent: 62,
+                              ),
+                              itemBuilder: (_, i) => _sourceTile(list[i]),
+                            ),
+                          ],
+                        );
+                      }),
+                    ],
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Text('切换后保留每个源上次的分类与滚动位置', style: TextStyle(fontSize: 11, color: AppColors.text3)),
+                    ),
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('取消', style: TextStyle(color: AppColors.brand, fontWeight: FontWeight.w600)),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _recentChip(SourceDef s, {bool selected = false}) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () => Navigator.pop(context, s.key),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.brand50 : Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: selected ? AppColors.brand100 : AppColors.border),
+        ),
+        child: Text(
+          s.name,
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: selected ? AppColors.brand : AppColors.text),
+        ),
+      ),
+    );
+  }
+
+  Widget _sourceTile(SourceDef s) {
+    final selected = s.key == widget.currentKey;
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: () => Navigator.pop(context, s.key),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.brand50 : Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: selected ? AppColors.brand100 : AppColors.border),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 30,
+              height: 30,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: AppColors.brand50,
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Text(
+                s.name.substring(0, s.name.length.clamp(1, 2)),
+                style: const TextStyle(color: AppColors.brand, fontSize: 11, fontWeight: FontWeight.w800),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(s.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 2),
+                  Text(s.desc, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 9, color: AppColors.text3)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

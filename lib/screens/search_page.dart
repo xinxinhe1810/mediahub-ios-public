@@ -1,0 +1,195 @@
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+
+import '../api/mediahub_api.dart';
+import '../data/sources.dart';
+import '../models/models.dart';
+import '../theme/tokens.dart';
+import '../widgets/media_card.dart';
+import 'detail_page.dart';
+
+class SearchPage extends StatefulWidget {
+  const SearchPage({super.key});
+
+  @override
+  State<SearchPage> createState() => _SearchPageState();
+}
+
+class _SearchPageState extends State<SearchPage> {
+  final _query = TextEditingController();
+  List<Map<String, dynamic>> _sources = const [];
+  String _src = 'hg';
+  List<MediaItem> _items = const [];
+  bool _loading = false;
+  String _err = '';
+  int _seq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSources();
+  }
+
+  Future<void> _loadSources() async {
+    final s = await MediaHubApi.instance.searchSources();
+    if (!mounted) return;
+    setState(() {
+      _sources = s;
+      if (_sources.isNotEmpty && !_sources.any((x) => '${x['key']}' == _src)) {
+        _src = '${_sources.first['key']}';
+      }
+    });
+  }
+
+  Future<void> _run() async {
+    final q = _query.text.trim();
+    if (q.isEmpty) return;
+    final seq = ++_seq;
+    setState(() {
+      _loading = true;
+      _err = '';
+      _items = const [];
+    });
+    try {
+      final rows = await MediaHubApi.instance.search(_src, q);
+      if (!mounted || seq != _seq) return;
+      setState(() {
+        _items = rows;
+        _loading = false;
+        if (rows.isEmpty) _err = '没搜到（源站可能限流，过会儿再试或换个源）';
+      });
+    } catch (e) {
+      if (!mounted || seq != _seq) return;
+      setState(() {
+        _loading = false;
+        _err = '搜索失败：$e';
+      });
+    }
+  }
+
+  SourceDef _sourceFor(MediaItem it) {
+    return findSource(it.src.isNotEmpty ? it.src : _src) ??
+        SourceDef(
+          key: it.src.isNotEmpty ? it.src : _src,
+          name: _src,
+          group: '其他',
+          desc: '',
+          layout: 'poster',
+          ratio: 'video',
+          actions: const [],
+          tabs: const [TabDef('new', '最新')],
+        );
+  }
+
+  @override
+  void dispose() {
+    _query.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.bg,
+      body: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 6, 10, 4),
+              child: Row(
+                children: [
+                  IconButton(
+                    onPressed: () => Navigator.of(context).maybePop(),
+                    icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 19),
+                  ),
+                  Expanded(
+                    child: TextField(
+                      controller: _query,
+                      autofocus: true,
+                      textInputAction: TextInputAction.search,
+                      onSubmitted: (_) => _run(),
+                      style: const TextStyle(fontSize: 14),
+                      decoration: InputDecoration(
+                        hintText: '输入关键词搜索',
+                        hintStyle: const TextStyle(fontSize: 13, color: AppColors.text3),
+                        filled: true,
+                        fillColor: Colors.white,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.border)),
+                        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.border)),
+                        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.brand)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  CupertinoButton(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    color: AppColors.brand,
+                    borderRadius: BorderRadius.circular(12),
+                    onPressed: _run,
+                    child: const Text('搜索', style: TextStyle(fontSize: 13)),
+                  ),
+                ],
+              ),
+            ),
+            SizedBox(
+              height: 38,
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                scrollDirection: Axis.horizontal,
+                itemCount: _sources.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 6),
+                itemBuilder: (_, i) {
+                  final s = _sources[i];
+                  final key = '${s['key']}';
+                  final on = key == _src;
+                  return ChoiceChip(
+                    label: Text('${s['name'] ?? key}', style: TextStyle(fontSize: 11, color: on ? Colors.white : AppColors.text2)),
+                    selected: on,
+                    selectedColor: AppColors.brand,
+                    backgroundColor: Colors.white,
+                    side: BorderSide(color: on ? AppColors.brand : AppColors.border),
+                    showCheckmark: false,
+                    onSelected: (_) {
+                      setState(() => _src = key);
+                      if (_query.text.trim().isNotEmpty) _run();
+                    },
+                  );
+                },
+              ),
+            ),
+            Expanded(
+              child: _loading
+                  ? const Center(child: CupertinoActivityIndicator(radius: 14))
+                  : _err.isNotEmpty
+                      ? Center(child: Text(_err, style: const TextStyle(color: AppColors.text3, fontSize: 12)))
+                      : _items.isEmpty
+                          ? const Center(child: Text('输入关键词开始搜索', style: TextStyle(color: AppColors.text3, fontSize: 12)))
+                          : GridView.builder(
+                              padding: const EdgeInsets.fromLTRB(14, 12, 14, 28),
+                              itemCount: _items.length,
+                              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: 2,
+                                mainAxisSpacing: 14,
+                                crossAxisSpacing: 12,
+                                childAspectRatio: (16 / 9) / 1.68,
+                              ),
+                              itemBuilder: (_, i) {
+                                final it = _items[i];
+                                return MediaCard(
+                                  item: it,
+                                  src: it.src.isNotEmpty ? it.src : _src,
+                                  videoRatio: true,
+                                  onTap: () => Navigator.of(context).push(CupertinoPageRoute(
+                                    builder: (_) => DetailPage(source: _sourceFor(it), item: it),
+                                  )),
+                                );
+                              },
+                            ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

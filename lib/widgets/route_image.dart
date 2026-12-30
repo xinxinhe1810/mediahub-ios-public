@@ -1,0 +1,382 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+
+import '../api/mediahub_api.dart';
+import '../theme/tokens.dart';
+import '../player/webview_image_resolver.dart';
+import '../services/route_prefs.dart';
+
+/// 图片加载骨架 + 路由 tag（直连 / 代理 / 本地）；直连失败自动带 direct=0 回退代理并改 tag。
+class RouteImage extends StatefulWidget {
+  final String src;
+  final String url;
+  final BoxFit fit;
+  final int? cacheWidth;
+  final Widget? errorWidget;
+
+  const RouteImage({
+    super.key,
+    required this.src,
+    required this.url,
+    this.fit = BoxFit.cover,
+    this.cacheWidth,
+    this.errorWidget,
+  });
+
+  @override
+  State<RouteImage> createState() => _RouteImageState();
+}
+
+class _RouteImageState extends State<RouteImage> {
+  late String _cur;
+  String _route = '';
+  bool _failed = false;
+  bool _loaded = false;
+  Timer? _slowTimer;
+  Timer? _webTimer;
+  WebViewController? _webCtrl;
+  Uint8List? _webBytes;
+  bool _webBusy = false;
+  DateTime? _t0;
+  bool _reported = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _cur = widget.url;
+    _route = MediaHubApi.localImageRoute(_cur);
+    _resolveRoute();
+  }
+
+  @override
+  void didUpdateWidget(covariant RouteImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.url != oldWidget.url || widget.src != oldWidget.src) {
+      _cur = widget.url;
+      _failed = false;
+      _loaded = false;
+      _reported = false;
+      _t0 = null;
+      _slowTimer?.cancel();
+      _route = MediaHubApi.localImageRoute(_cur);
+      _resolveRoute();
+    }
+  }
+
+  Future<void> _resolveRoute() async {
+    if (_route.isNotEmpty) return;
+    final manual = await RoutePrefs.manualImg(widget.src);
+    if (!mounted) return;
+    if (manual != null && !widget.url.contains('/files/')) {
+      final next = manual == 'proxy' ? _fallback(widget.url) : _withoutDirect(widget.url);
+      if (next.isNotEmpty && mounted) {
+        setState(() {
+          _cur = next;
+          _route = manual;
+          _t0 = DateTime.now();
+          _reported = false;
+          _loaded = false;
+        });
+        _scheduleDirectTimeout();
+        return;
+      }
+    }
+    final r = await MediaHubApi.instance.imageRoute(widget.src, widget.url);
+    if (mounted && _route.isEmpty) {
+      setState(() {
+        _route = r;
+        _t0 = DateTime.now();
+        _reported = false;
+      });
+      _scheduleDirectTimeout();
+    }
+  }
+
+  String _withoutDirect(String u) {
+    final uri = Uri.tryParse(u);
+    if (uri == null) return u;
+    final q = Map<String, String>.from(uri.queryParameters)..remove('direct');
+    return uri.replace(queryParameters: q.isEmpty ? null : q).toString();
+  }
+
+  void _report(bool ok) {
+    if (_reported) return;
+    if (_route != 'direct' && _route != 'proxy') return;
+    _reported = true;
+    final ms = _t0 == null ? 0 : DateTime.now().difference(_t0!).inMilliseconds;
+    MediaHubApi.instance.reportRoute(widget.src, 'img', _route, ms, ok);
+  }
+
+  Future<void> _clearManual() async {
+    await RoutePrefs.setManualImg(widget.src, null);
+    if (!mounted) return;
+    MediaHubApi.clearImageRouteCache(widget.src);
+    setState(() {
+      _cur = widget.url;
+      _route = MediaHubApi.localImageRoute(_cur);
+      _loaded = false;
+      _failed = false;
+      _webBytes = null;
+      _webBusy = false;
+      _t0 = null;
+      _reported = false;
+    });
+    if (_route.isEmpty) _resolveRoute();
+  }
+
+  Future<void> _toggleManual() async {
+    if (widget.src.isEmpty || _route == 'local' || widget.url.contains('/files/')) return;
+    final target = _route == 'direct' ? 'proxy' : 'direct';
+    await RoutePrefs.setManualImg(widget.src, target);
+    if (!mounted) return;
+    final next = target == 'proxy' ? _fallback(widget.url) : _withoutDirect(widget.url);
+    setState(() {
+      _route = target;
+      if (next.isNotEmpty) _cur = next;
+      _loaded = false;
+      _failed = false;
+      _webBytes = null;
+      _webBusy = false;
+      _t0 = DateTime.now();
+      _reported = false;
+    });
+    _slowTimer?.cancel();
+    _scheduleDirectTimeout();
+  }
+
+  void _scheduleDirectTimeout() {
+    _slowTimer?.cancel();
+    if (_route != 'direct') return;
+    _slowTimer = Timer(const Duration(seconds: 5), () {
+      if (mounted && !_loaded && _route == 'direct') _fallbackToProxy();
+    });
+  }
+
+  void _fallbackToProxy() {
+    _report(false);
+    MediaHubApi.noteImageFallback(widget.src);
+    final next = _fallback(_cur);
+    if (next.isEmpty) {
+      _startWebView();
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _cur = next;
+        _route = 'proxy';
+        _failed = false;
+        _loaded = false;
+        _t0 = DateTime.now();
+        _reported = false;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _slowTimer?.cancel();
+    _webTimer?.cancel();
+    if (_webBusy) _activeWebViews = _activeWebViews > 0 ? _activeWebViews - 1 : 0;
+    _webCtrl = null;
+    super.dispose();
+  }
+
+  String _fallback(String u) {
+    if (u.isEmpty || u.contains('direct=0')) return '';
+    if (!u.contains('/api/img?') && !u.contains('/api/plugins/img?') && !u.contains('/api/s/img?')) return '';
+    return u + (u.contains('?') ? '&' : '?') + 'direct=0';
+  }
+
+  String get _label {
+    switch (_route) {
+      case 'direct':
+        return 'CDN';
+      case 'local':
+        return '本地';
+      case 'webview':
+        return 'WebView';
+      default:
+        return '代理';
+    }
+  }
+
+  Color get _tagFg {
+    if (_route == 'direct') return const Color(0xFF9FE3B4);
+    if (_route == 'local') return const Color(0xFFCFE4FF);
+    if (_route == 'webview') return const Color(0xFFE0C8FF);
+    return const Color(0xFFFFD08A);
+  }
+
+  Widget _skeleton() {
+    return Container(
+      color: const Color(0xFFE3EBE8),
+      alignment: Alignment.bottomRight,
+      child: _route.isEmpty
+          ? null
+          : Padding(
+              padding: const EdgeInsets.all(5),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: (_route == 'direct' || _route == 'proxy') ? _toggleManual : null,
+                onLongPress: _clearManual,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: const Color(0x9E000000),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    _label,
+                    style: TextStyle(fontSize: 8, height: 1, fontWeight: FontWeight.w600, color: _tagFg),
+                  ),
+                ),
+              ),
+            ),
+    );
+  }
+
+  void _onError() {
+    _report(false);
+    if (_route == 'direct') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _fallbackToProxy();
+      });
+      return;
+    }
+    if (_route == 'local') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() => _failed = true);
+      });
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_failed) _startWebView();
+    });
+  }
+
+  static int _activeWebViews = 0;
+
+  Future<void> _startWebView() async {
+    if (_webBusy || !mounted || _webBytes != null) return;
+    _webBusy = true;
+    _failed = false;
+    final allowed = await MediaHubApi.instance.imageWebviewAllowed(widget.src);
+    if (!allowed || !mounted) {
+      _webBusy = false;
+      if (mounted) setState(() { _failed = true; if (_route == 'webview') _route = 'proxy'; });
+      return;
+    }
+    if (_activeWebViews >= 1) {
+      _webBusy = false;
+      if (mounted) setState(() { _failed = true; if (_route == 'webview') _route = 'proxy'; });
+      return;
+    }
+    _activeWebViews++;
+    _route = 'webview';
+    final url = MediaHubApi.imageUrl(widget.url);
+    try {
+      late final WebViewController c;
+      c = WebViewController()
+        ..setJavaScriptMode(JavaScriptMode.unrestricted)
+        ..setBackgroundColor(const Color(0x00000000))
+        ..setNavigationDelegate(NavigationDelegate(
+          onPageFinished: (_) async {
+            try {
+              final raw = await c.runJavaScriptReturningResult(WebViewImageResolver.extractScript);
+              final bytes = WebViewImageResolver.decodeResult(raw);
+              if (bytes != null && bytes.isNotEmpty) {
+                if (mounted) {
+                  setState(() {
+                    _webBytes = bytes;
+                    _webBusy = false;
+                    _route = 'webview';
+                    _failed = false;
+                  });
+                }
+                _webTimer?.cancel();
+                _webCtrl = null;
+                _activeWebViews = _activeWebViews > 0 ? _activeWebViews - 1 : 0;
+                return;
+              }
+            } catch (_) {}
+            _webFailed();
+          },
+          onWebResourceError: (_) => _webFailed(),
+        ));
+      _webCtrl = c;
+      c.loadRequest(Uri.parse(url));
+      _webTimer?.cancel();
+      _webTimer = Timer(const Duration(seconds: 12), _webFailed);
+      setState(() {});
+    } catch (_) {
+      _webBusy = false;
+      _route = 'proxy';
+      _failed = true;
+      _activeWebViews = _activeWebViews > 0 ? _activeWebViews - 1 : 0;
+    }
+  }
+
+  void _webFailed() {
+    if (!mounted) return;
+    if (!_webBusy && _failed) return;
+    _webTimer?.cancel();
+    _webCtrl = null;
+    if (_webBusy) _activeWebViews = _activeWebViews > 0 ? _activeWebViews - 1 : 0;
+    setState(() {
+      _webBusy = false;
+      _failed = true;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_cur.isEmpty) {
+      return widget.errorWidget ?? Container(color: AppColors.surface2, child: const Icon(Icons.image_not_supported_outlined, color: AppColors.text3, size: 20));
+    }
+    if (_webBytes != null) {
+      return Image.memory(_webBytes!, fit: widget.fit, gaplessPlayback: true);
+    }
+    if (_webBusy && _webCtrl != null) {
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          _skeleton(),
+          Opacity(
+            opacity: 0,
+            child: SizedBox(width: 2, height: 2, child: WebViewWidget(controller: _webCtrl!)),
+          ),
+        ],
+      );
+    }
+    if (_failed) {
+      return widget.errorWidget ?? Container(color: AppColors.surface2, child: const Icon(Icons.image_not_supported_outlined, color: AppColors.text3, size: 20));
+    }
+    return Image.network(
+      _cur,
+      key: ValueKey(_cur),
+      fit: widget.fit,
+      cacheWidth: widget.cacheWidth,
+      gaplessPlayback: true,
+      frameBuilder: (_, child, frame, wasSync) {
+        if (wasSync || frame != null) {
+          _slowTimer?.cancel();
+          _loaded = true;
+          _report(true);
+          return child;
+        }
+        return _skeleton();
+      },
+      loadingBuilder: (_, child, progress) {
+        if (progress == null) return child;
+        return _skeleton();
+      },
+      errorBuilder: (_, __, ___) {
+        _onError();
+        return _skeleton();
+      },
+    );
+  }
+}

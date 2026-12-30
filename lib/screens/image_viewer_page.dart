@@ -1,0 +1,338 @@
+import 'dart:async';
+
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+
+import '../api/mediahub_api.dart';
+
+class ImageViewerPage extends StatefulWidget {
+  final List<String> images;
+  final int initialIndex;
+  final String title;
+  const ImageViewerPage({
+    super.key,
+    required this.images,
+    this.initialIndex = 0,
+    this.title = '',
+  });
+
+  @override
+  State<ImageViewerPage> createState() => _ImageViewerPageState();
+}
+
+class _ImageViewerPageState extends State<ImageViewerPage> {
+  late final PageController _pageController;
+  late int _index;
+  double _zoom = 1;
+  double _baseZoom = 1;
+  bool _showUi = true;
+  Timer? _hideTimer;
+  double _dragDown = 0;
+  final Set<int> _origRequested = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _index = widget.initialIndex.clamp(0, widget.images.isEmpty ? 0 : widget.images.length - 1);
+    _pageController = PageController(initialPage: _index);
+    _scheduleHide();
+  }
+
+  @override
+  void dispose() {
+    _hideTimer?.cancel();
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  void _scheduleHide() {
+    _hideTimer?.cancel();
+    _hideTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _showUi = false);
+    });
+  }
+
+  void _loadOriginal() {
+    if (_origRequested.contains(_index)) return;
+    setState(() => _origRequested.add(_index));
+  }
+
+  void _toggleUi() {
+    setState(() => _showUi = !_showUi);
+    if (_showUi) _scheduleHide();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final drag = _dragDown.clamp(0.0, 520.0);
+    final bgAlpha = (1.0 - (drag / 420.0)).clamp(0.0, 1.0);
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _toggleUi,
+        onVerticalDragStart: (_) => _dragDown = 0,
+        onVerticalDragUpdate: (d) {
+          if (_zoom > 1.02) return;
+          setState(() => _dragDown = (_dragDown + d.delta.dy).clamp(-40.0, 520.0));
+        },
+        onVerticalDragEnd: (d) {
+          if (_zoom > 1.02) return;
+          final v = d.primaryVelocity ?? 0;
+          if (_dragDown > 110 || v > 320) {
+            Navigator.of(context).maybePop();
+          } else {
+            setState(() => _dragDown = 0);
+          }
+        },
+        onVerticalDragCancel: () => setState(() => _dragDown = 0),
+        child: Container(
+          color: Colors.black.withValues(alpha: bgAlpha),
+          child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Transform.translate(
+              offset: Offset(0, drag),
+              child: Transform.scale(
+                scale: (1.0 - drag / 1800.0).clamp(0.86, 1.0),
+                child: Opacity(
+                  opacity: (0.45 + bgAlpha * 0.55).clamp(0.0, 1.0),
+                  child: PageView.builder(
+                    controller: _pageController,
+                    physics: _zoom > 1.02 ? const NeverScrollableScrollPhysics() : const PageScrollPhysics(),
+                    itemCount: widget.images.length,
+                    onPageChanged: (i) => setState(() {
+                      _index = i;
+                      _zoom = 1;
+                    }),
+                    itemBuilder: (_, i) => _page(i, widget.images[i]),
+                  ),
+                ),
+              ),
+            ),
+            // 左上角返回
+            Positioned(
+              left: 8,
+              top: MediaQuery.of(context).padding.top + 4,
+              child: AnimatedOpacity(
+                duration: const Duration(milliseconds: 180),
+                opacity: _showUi ? 1 : 0,
+                child: IgnorePointer(
+                  ignoring: !_showUi,
+                  child: _glassButton(Icons.arrow_back_ios_new_rounded, () => Navigator.of(context).maybePop()),
+                ),
+              ),
+            ),
+            // 右上角蒙层
+            Positioned(
+              right: 10,
+              top: MediaQuery.of(context).padding.top + 4,
+              child: AnimatedOpacity(
+                duration: const Duration(milliseconds: 180),
+                opacity: _showUi ? 1 : 0,
+                child: IgnorePointer(
+                  ignoring: !_showUi,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _glassTextButton('原图', _loadOriginal),
+                      const SizedBox(width: 6),
+                      _glassButton(Icons.more_horiz_rounded, () {}),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 18 + MediaQuery.of(context).padding.bottom,
+              child: AnimatedOpacity(
+                duration: const Duration(milliseconds: 180),
+                opacity: _showUi ? 1 : 0,
+                child: IgnorePointer(
+                  ignoring: !_showUi,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (widget.images.length > 1)
+                        Text('${_index + 1} / ${widget.images.length}', style: const TextStyle(color: Colors.white70, fontSize: 11)),
+                      const SizedBox(height: 8),
+                      Text(
+                        _zoom > 1.02 ? '双指缩放中 · 先缩小再下滑关闭' : '左右切图 · 双指缩放 · 下滑关闭',
+                        style: const TextStyle(color: Colors.white38, fontSize: 10),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        ),
+      ),
+    );
+  }
+
+  Widget _page(int idx, String raw) {
+    return InteractiveViewer(
+      minScale: 1,
+      maxScale: 4,
+      panEnabled: _zoom > 1.02,
+      onInteractionStart: (_) => _baseZoom = _zoom,
+      onInteractionUpdate: (details) {
+        final next = (_baseZoom * details.scale).clamp(1.0, 4.0);
+        if ((next - _zoom).abs() > .01) {
+          setState(() => _zoom = next);
+        }
+      },
+      child: Center(child: _ProgressiveImage(raw: raw, loadOriginal: _origRequested.contains(idx))),
+    );
+  }
+
+  Widget _glassButton(IconData icon, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      customBorder: const CircleBorder(),
+      child: Container(
+        width: 36,
+        height: 36,
+        decoration: BoxDecoration(color: const Color(0x55000000), shape: BoxShape.circle, border: Border.all(color: const Color(0x22FFFFFF))),
+        child: Icon(icon, color: Colors.white, size: 18),
+      ),
+    );
+  }
+
+  Widget _glassTextButton(String text, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        height: 36,
+        padding: const EdgeInsets.symmetric(horizontal: 11),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(color: const Color(0x55000000), borderRadius: BorderRadius.circular(10), border: Border.all(color: const Color(0x22FFFFFF))),
+        child: Text(text, style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600)),
+      ),
+    );
+  }
+}
+
+
+/// 先显示小图；只有点「原图」才加载原图成功后再替换。
+class _ProgressiveImage extends StatefulWidget {
+  final String raw;
+  final bool loadOriginal;
+  const _ProgressiveImage({required this.raw, this.loadOriginal = false});
+
+  @override
+  State<_ProgressiveImage> createState() => _ProgressiveImageState();
+}
+
+class _ProgressiveImageState extends State<_ProgressiveImage> {
+  bool _origReady = false;
+  bool _origFailed = false;
+  bool _loading = false;
+  late String _thumb;
+  late String _orig;
+
+  @override
+  void initState() {
+    super.initState();
+    _thumb = MediaHubApi.thumbUrl(widget.raw, w: 400);
+    _orig = MediaHubApi.imageUrl(widget.raw);
+    if (_thumb == _orig) _origReady = true;
+    if (widget.loadOriginal) _loadOrig();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ProgressiveImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.loadOriginal && !oldWidget.loadOriginal) _loadOrig();
+  }
+
+  Future<void> _loadOrig() async {
+    if (_origReady || _loading) return;
+    setState(() { _loading = true; _origFailed = false; });
+    try {
+      await precacheImage(
+        NetworkImage(_orig),
+        context,
+        onError: (_, __) {
+          if (mounted) setState(() { _origFailed = true; _loading = false; });
+        },
+      );
+      if (mounted) setState(() { _origReady = true; _loading = false; });
+    } catch (_) {
+      if (mounted) setState(() { _origFailed = true; _loading = false; });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Image.network(
+          _thumb,
+          fit: BoxFit.contain,
+          gaplessPlayback: true,
+          loadingBuilder: (_, child, progress) {
+            if (progress == null) return child;
+            return const Center(
+              child: SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xB3FFFFFF))),
+            );
+          },
+          errorBuilder: (_, __, ___) => const Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.broken_image_outlined, color: Colors.white38, size: 40),
+              SizedBox(height: 8),
+              Text('图片加载失败', style: TextStyle(color: Colors.white54, fontSize: 12)),
+            ],
+          ),
+        ),
+        if (_origReady)
+          Image.network(
+            _orig,
+            fit: BoxFit.contain,
+            gaplessPlayback: true,
+            errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+          ),
+        if (_loading)
+          Positioned(
+            bottom: 76,
+            left: 0,
+            right: 0,
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(color: const Color(0x88000000), borderRadius: BorderRadius.circular(999)),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(width: 11, height: 11, child: CircularProgressIndicator(strokeWidth: 1.5, color: Colors.white70)),
+                    SizedBox(width: 6),
+                    Text('原图加载中…', style: TextStyle(color: Colors.white70, fontSize: 10)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        if (_origFailed)
+          Positioned(
+            bottom: 76,
+            left: 0,
+            right: 0,
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(color: const Color(0xAA6B1A1A), borderRadius: BorderRadius.circular(999)),
+                child: const Text('原图加载失败，可重试', style: TextStyle(color: Colors.white, fontSize: 10)),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}

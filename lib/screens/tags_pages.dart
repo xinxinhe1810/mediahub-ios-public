@@ -1,0 +1,187 @@
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+
+import '../api/mediahub_api.dart';
+import '../data/sources.dart';
+import '../models/models.dart';
+import '../theme/tokens.dart';
+import '../widgets/media_card.dart';
+import '../widgets/route_image.dart';
+import '../widgets/privacy_eye.dart';
+import 'detail_page.dart';
+
+/// 标签列表页：src 为空=全站标签广场，否则=单源标签聚合。
+class TagsPage extends StatefulWidget {
+  final String? src;
+  final String title;
+  const TagsPage({super.key, this.src, this.title = ''});
+
+  @override
+  State<TagsPage> createState() => _TagsPageState();
+}
+
+class _TagsPageState extends State<TagsPage> {
+  List<Map<String, dynamic>> _tags = const [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final tags = await MediaHubApi.instance.tagList(src: widget.src, limit: 300);
+    if (mounted) setState(() { _tags = tags; _loading = false; });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final title = widget.src == null || widget.src!.isEmpty ? '全站标签广场' : '${widget.title.isEmpty ? widget.src : widget.title} · 标签';
+    return Scaffold(
+      backgroundColor: AppColors.bg,
+      appBar: AppBar(
+        backgroundColor: AppColors.bg,
+        surfaceTintColor: Colors.transparent,
+        title: Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+        actions: const [PrivacyEyeButton(), SizedBox(width: 4)],
+      ),
+      body: _loading
+          ? const Center(child: CupertinoActivityIndicator())
+          : _tags.isEmpty
+              ? const Center(child: Text('还没有可聚合的标签', style: TextStyle(color: AppColors.text3, fontSize: 12)))
+              : ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 28),
+                  itemCount: _tags.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 8),
+                  itemBuilder: (_, i) {
+                    final t = _tags[i];
+                    final tag = '${t['tag'] ?? ''}';
+                    final count = t['count'] ?? 0;
+                    final cover = MediaHubApi.thumbUrl('${t['cover'] ?? ''}', w: 200);
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () => Navigator.of(context).push(CupertinoPageRoute(
+                        builder: (_) => TagItemsPage(src: widget.src, tags: [tag], title: '#$tag'),
+                      )),
+                      child: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), border: Border.all(color: AppColors.border)),
+                        child: Row(
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(9),
+                              child: SizedBox(
+                                width: 66,
+                                height: 44,
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    Container(color: const Color(0xFFE3EBE8)),
+                                    if (cover.isNotEmpty)
+                                      PrivacyBlur(
+                                        sigma: 8,
+                                        child: RouteImage(
+                                          src: '${(t['sample'] is Map ? (t['sample'] as Map)['src'] : null) ?? widget.src ?? ''}',
+                                          url: cover,
+                                          fit: BoxFit.cover,
+                                          errorWidget: const SizedBox.shrink(),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text('#$tag', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                                  const SizedBox(height: 3),
+                                  Text('$count 条内容${widget.src == null || widget.src!.isEmpty ? ' · 全站' : ''}', style: const TextStyle(fontSize: 10, color: AppColors.text3)),
+                                  if (widget.src == null || widget.src!.isEmpty)
+                                    Text(
+                                      (t['srcs'] is Map ? (t['srcs'] as Map).keys.map((k) => sourceLabel('$k')).take(3).join(' / ') : ''),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 9, color: AppColors.text3),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            const Icon(Icons.chevron_right_rounded, color: AppColors.text3),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+    );
+  }
+}
+
+/// 某个标签（或一组相似标签）下的内容列表。
+class TagItemsPage extends StatefulWidget {
+  final String? src;
+  final List<String> tags;
+  final String title;
+  final String? excludeId;
+  const TagItemsPage({super.key, this.src, required this.tags, this.title = '', this.excludeId});
+
+  @override
+  State<TagItemsPage> createState() => _TagItemsPageState();
+}
+
+class _TagItemsPageState extends State<TagItemsPage> {
+  List<MediaItem> _items = const [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final rows = await MediaHubApi.instance.tagItems(tags: widget.tags, src: widget.src, excludeId: widget.excludeId);
+    if (mounted) setState(() { _items = rows; _loading = false; });
+  }
+
+  void _open(MediaItem it) {
+    final src = findSource(it.src);
+    if (src == null) return;
+    Navigator.of(context).push(CupertinoPageRoute(builder: (_) => DetailPage(source: src, item: it)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.bg,
+      appBar: AppBar(
+        backgroundColor: AppColors.bg,
+        surfaceTintColor: Colors.transparent,
+        title: Text(widget.title.isEmpty ? widget.tags.map((t) => '#$t').join(' ') : widget.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+        actions: const [PrivacyEyeButton(), SizedBox(width: 4)],
+      ),
+      body: _loading
+          ? const Center(child: CupertinoActivityIndicator())
+          : _items.isEmpty
+              ? const Center(child: Text('该标签下暂时没有更多内容', style: TextStyle(color: AppColors.text3, fontSize: 12)))
+              : GridView.builder(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 28),
+                  itemCount: _items.length,
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 2,
+                    mainAxisSpacing: 14,
+                    crossAxisSpacing: 12,
+                    childAspectRatio: _items.first.kind == 'image' ? 3 / 4 / 1.42 : (16 / 9) / 1.68,
+                  ),
+                  itemBuilder: (_, i) {
+                    final it = _items[i];
+                    return MediaCard(item: it, src: it.src.isNotEmpty ? it.src : (widget.src ?? ''), videoRatio: it.kind != 'image', onTap: () => _open(it));
+                  },
+                ),
+    );
+  }
+}

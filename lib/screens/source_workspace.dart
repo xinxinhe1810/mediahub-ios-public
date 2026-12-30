@@ -1,0 +1,537 @@
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+
+import '../api/mediahub_api.dart';
+import '../models/local_dir.dart';
+import '../models/models.dart';
+import '../state/ui_memory.dart';
+import '../theme/tokens.dart';
+import '../widgets/media_card.dart';
+import '../widgets/route_image.dart';
+import '../widgets/privacy_eye.dart';
+import 'board98_page.dart';
+import 'detail_page.dart';
+import 'dy_feed_page.dart';
+import 'profile_page.dart';
+import 'search_page.dart';
+import 'tags_pages.dart';
+
+class SourceWorkspace extends StatefulWidget {
+  final SourceDef source;
+  final VoidCallback onOpenSwitcher;
+  const SourceWorkspace({super.key, required this.source, required this.onOpenSwitcher});
+
+  @override
+  State<SourceWorkspace> createState() => _SourceWorkspaceState();
+}
+
+class _SourceWorkspaceState extends State<SourceWorkspace> {
+  late String _tab;
+  final _items = <MediaItem>[];
+  late final ScrollController _scrollController;
+  bool _loading = true;
+  bool _loadingMore = false;
+  bool _hasMore = true;
+  bool _error = false;
+  int _page = 1;
+  int _requestId = 0;
+  List<LocalDir> _localDirs = [];
+  String _lsCat = '';
+  bool _lsPref = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _tab = UiMemory.tab(widget.source.key) ?? _initialTab();
+    if (!widget.source.tabs.any((t) => t.key == _tab)) _tab = _initialTab();
+    _scrollController = ScrollController(initialScrollOffset: UiMemory.scroll(widget.source.key));
+    _scrollController.addListener(_onScroll);
+    if (widget.source.key == 'local') _loadLocalDirs();
+    _load(reset: true);
+  }
+
+  Future<void> _loadLocalDirs() async {
+    try {
+      final dirs = await MediaHubApi.instance.localDirs();
+      if (mounted) setState(() => _localDirs = dirs);
+    } catch (_) {
+      // 目录接口失败时仍可看全部本地短片
+    }
+  }
+
+  String _initialTab() {
+    // 有 inc 的源默认先看推荐/主分类；本地/最近入库仍在 tab 里可切。
+    return widget.source.defaultTab;
+  }
+
+  @override
+  void dispose() {
+    _scrollController.removeListener(_onScroll);
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    UiMemory.saveScroll(widget.source.key, _scrollController.offset);
+    if (!_hasMore || _loading || _loadingMore) return;
+    if (_scrollController.position.pixels > _scrollController.position.maxScrollExtent - 360) {
+      _load(reset: false);
+    }
+  }
+
+  Future<void> _load({bool reset = false}) async {
+    final rid = ++_requestId;
+    if (reset) {
+      setState(() {
+        _loading = true;
+        _error = false;
+        _items.clear();
+        _page = 1;
+        _hasMore = true;
+      });
+    } else {
+      if (_loadingMore) return;
+      setState(() => _loadingMore = true);
+    }
+    try {
+      final res = widget.source.key == 'local'
+          ? await MediaHubApi.instance.localList(page: _page, cat: _lsCat, pref: _lsPref)
+          : await MediaHubApi.instance.list(widget.source.key, _tab, page: _page);
+      if (!mounted || rid != _requestId) return;
+      final seen = _items.map((e) => e.id).toSet();
+      final add = res.items.where((e) => !seen.contains(e.id)).toList();
+      setState(() {
+        _items.addAll(add);
+        _hasMore = res.hasMore && add.isNotEmpty;
+        _page += 1;
+        _loading = false;
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (!mounted || rid != _requestId) return;
+      setState(() {
+        _loading = false;
+        _loadingMore = false;
+        // 加载下一页失败（例如海角个别分类回源超时）不要把已有列表清空成错误页
+        if (_items.isEmpty) _error = true;
+      });
+    }
+  }
+
+  void _selectTab(String key) {
+    if (key == _tab) return;
+    UiMemory.saveTab(widget.source.key, key);
+    UiMemory.saveScroll(widget.source.key, 0);
+    setState(() => _tab = key);
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+    _load(reset: true);
+  }
+
+  void _open(MediaItem item) {
+    if (widget.source.key == 'dy') {
+      Navigator.of(context).push(CupertinoPageRoute(
+        builder: (_) => DyFeedPage(source: widget.source, items: _items, initialIndex: _items.indexOf(item).clamp(0, _items.length - 1)),
+      ));
+      return;
+    }
+    Navigator.of(context).push(CupertinoPageRoute(
+      builder: (_) => DetailPage(source: widget.source, item: item),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.source;
+    if (s.key == '98t') return Board98Page(onOpenSwitcher: widget.onOpenSwitcher);
+    return Scaffold(
+      backgroundColor: AppColors.bg,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            _topbar(s),
+            _tabs(s),
+            Expanded(child: _mainBody(s)),
+            _bottomActions(s),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _topbar(SourceDef s) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 10, 0),
+      child: Row(
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: widget.onOpenSwitcher,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(8, 6, 10, 6),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: .86),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0x14000000)),
+                boxShadow: const [BoxShadow(color: Color(0x12081A16), blurRadius: 10, offset: Offset(0, 3))],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 28,
+                    height: 28,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(color: AppColors.brand, borderRadius: BorderRadius.circular(9)),
+                    child: Text(
+                      s.name.substring(0, s.name.length.clamp(1, 2)),
+                      style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 150),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(s.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, height: 1.15)),
+                        Text('点这里切换来源', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 9, color: AppColors.text3, height: 1.2)),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  const Icon(Icons.keyboard_arrow_down_rounded, size: 17, color: AppColors.text3),
+                ],
+              ),
+            ),
+          ),
+          const Spacer(),
+          _roundButton(Icons.tag_rounded, () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => TagsPage(src: widget.source.key, title: widget.source.name)))),
+          const SizedBox(width: 6),
+          _roundButton(Icons.search_rounded, () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const SearchPage()))),
+          const SizedBox(width: 6),
+          const PrivacyEyeButton(),
+          const SizedBox(width: 6),
+          _roundButton(Icons.more_horiz_rounded, () => _showSnack('更多操作')),
+        ],
+      ),
+    );
+  }
+
+  Widget _roundButton(IconData icon, VoidCallback onTap) {
+    return InkWell(
+      customBorder: const CircleBorder(),
+      onTap: onTap,
+      child: Container(
+        width: 36,
+        height: 36,
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: .82),
+          shape: BoxShape.circle,
+          border: Border.all(color: const Color(0x14000000)),
+        ),
+        child: Icon(icon, size: 19, color: AppColors.text),
+      ),
+    );
+  }
+
+  Widget _tabs(SourceDef s) {
+    return SizedBox(
+      height: 42,
+      child: ListView.separated(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        scrollDirection: Axis.horizontal,
+        itemCount: s.tabs.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 18),
+        itemBuilder: (_, i) {
+          final t = s.tabs[i];
+          final on = t.key == _tab;
+          return InkWell(
+            onTap: () => _selectTab(t.key),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  t.label,
+                  style: TextStyle(fontSize: 13, color: on ? AppColors.text : AppColors.text3, fontWeight: on ? FontWeight.w700 : FontWeight.w500),
+                ),
+                const SizedBox(height: 5),
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  width: on ? 18 : 0,
+                  height: 3,
+                  decoration: BoxDecoration(color: AppColors.brand, borderRadius: BorderRadius.circular(99)),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _mainBody(SourceDef s) {
+    if (s.key == 'local' && _localDirs.isNotEmpty) {
+      final sel = _localDirs.where((d) => d.cat == _lsCat).firstOrNull;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            height: 34,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              children: [
+                _dirChip('全部 ${_localDirs.fold<int>(0, (a, b) => a + b.n)}', '', _lsCat == ''),
+                for (final d in _localDirs)
+                  _dirChip('${d.cat.replaceFirst('av/', '')} ${d.n}', d.cat, _lsCat == d.cat, pref: true),
+              ],
+            ),
+          ),
+          if (sel != null && sel.kids.isNotEmpty)
+            SizedBox(
+              height: 32,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                children: [
+                  _dirChip('全部 ${sel.kids.fold<int>(0, (a, b) => a + b.n)}', sel.cat, _lsCat == sel.cat, pref: true),
+                  for (final k in sel.kids.take(30))
+                    _dirChip('${k.name.length > 10 ? '${k.name.substring(0, 10)}…' : k.name} ${k.n}', k.cat, _lsCat == k.cat),
+                ],
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(15, 4, 15, 0),
+            child: Text(
+              '当前：${_lsCat.isEmpty ? '全部' : _lsCat.replaceFirst('av/', '').replaceAll('/', ' / ')} · ${_items.length} 个视频',
+              style: const TextStyle(fontSize: 10, color: AppColors.text3),
+            ),
+          ),
+          Expanded(child: _body(s)),
+        ],
+      );
+    }
+    return _body(s);
+  }
+
+  Widget _dirChip(String label, String cat, bool on, {bool pref = false}) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(99),
+        onTap: () {
+          setState(() {
+            _lsCat = cat;
+            _lsPref = pref;
+          });
+          if (_scrollController.hasClients) _scrollController.jumpTo(0);
+          _load(reset: true);
+        },
+        child: Container(
+          height: 26,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: on ? AppColors.brand : Colors.white,
+            borderRadius: BorderRadius.circular(99),
+            border: Border.all(color: on ? AppColors.brand : AppColors.border),
+          ),
+          child: Text(label, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: on ? Colors.white : AppColors.text2)),
+        ),
+      ),
+    );
+  }
+
+  Widget _body(SourceDef s) {
+    if (_loading) {
+      return const Center(child: CupertinoActivityIndicator(radius: 14));
+    }
+    if (_error) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.cloud_off_rounded, size: 36, color: AppColors.text3),
+            const SizedBox(height: 10),
+            const Text('加载失败，请检查 MediaHub 服务', style: TextStyle(fontSize: 13, color: AppColors.text2)),
+            const SizedBox(height: 12),
+            CupertinoButton.filled(
+              onPressed: () => _load(reset: true),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+              color: AppColors.brand,
+              child: const Text('重试', style: TextStyle(fontSize: 13)),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_items.isEmpty) {
+      return const Center(child: Text('这个源暂时没有数据', style: TextStyle(fontSize: 13, color: AppColors.text3)));
+    }
+    if (s.isThreadLayout) {
+      return RefreshIndicator(
+        color: AppColors.brand,
+        onRefresh: () => _load(reset: true),
+        child: ListView.separated(
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(14, 6, 14, 24),
+          itemCount: _items.length,
+          separatorBuilder: (_, __) => const Divider(height: 1, color: AppColors.border),
+          itemBuilder: (_, i) => _threadRow(_items[i]),
+        ),
+      );
+    }
+    final video = s.isVideoRatio;
+    return RefreshIndicator(
+      color: AppColors.brand,
+      onRefresh: () => _load(reset: true),
+      child: GridView.builder(
+        controller: _scrollController,
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
+        itemCount: _items.length + (_loadingMore ? 1 : 0),
+        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 2,
+          mainAxisSpacing: 14,
+          crossAxisSpacing: 10,
+          childAspectRatio: video ? 1.04 : .60,
+        ),
+        itemBuilder: (_, i) {
+          if (i >= _items.length) {
+            return const Center(child: CupertinoActivityIndicator());
+          }
+          final it = _items[i];
+          return MediaCard(item: it, src: s.key, videoRatio: video, onTap: () => _open(it));
+        },
+      ),
+    );
+  }
+
+  Widget _threadRow(MediaItem it) {
+    final badges = it.badges.take(2).toList();
+    final img = MediaHubApi.imageUrl(it.cover);
+    return InkWell(
+      onTap: () => _open(it),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 11),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 5,
+                    runSpacing: 4,
+                    children: [
+                      if (it.caption) BadgePill('图文'),
+                      if (it.downloaded) BadgePill('已入库'),
+                      if (it.follow) BadgePill('追更中'),
+                      if (badges.isNotEmpty && !it.caption && !it.downloaded && !it.follow) BadgePill(badges.first),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(it.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, height: 1.4)),
+                  const SizedBox(height: 7),
+                  Text(
+                    [if (it.author.isNotEmpty) it.author, if (it.score.isNotEmpty) '热度 ${it.score}', if (it.corner.isNotEmpty) it.corner].join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 10, color: AppColors.text3),
+                  ),
+                ],
+              ),
+            ),
+            if (img.isNotEmpty) ...[
+              const SizedBox(width: 10),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(9),
+                child: SizedBox(
+                  width: 132,
+                  height: 88,
+                  child: RouteImage(
+                    src: widget.source.key,
+                    url: img,
+                    fit: BoxFit.cover,
+                    errorWidget: Container(width: 94, height: 60, color: AppColors.surface2),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _bottomActions(SourceDef s) {
+    final icons = [Icons.tune_rounded, Icons.favorite_border_rounded, Icons.person_outline_rounded];
+    return SafeArea(
+      top: false,
+      minimum: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      child: Container(
+        height: 58,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: .86),
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: const Color(0x14000000)),
+          boxShadow: const [BoxShadow(color: Color(0x16081A16), blurRadius: 22, offset: Offset(0, 8))],
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceAround,
+          children: [
+            for (var i = 0; i < s.actions.length && i < 3; i++)
+              InkWell(
+                borderRadius: BorderRadius.circular(14),
+                onTap: () => _onAction(i < 3 ? s.actions[i] : ''),
+                child: SizedBox(
+                  width: 76,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Container(
+                        width: i == 0 ? 32 : 26,
+                        height: i == 0 ? 32 : 26,
+                        decoration: BoxDecoration(
+                          color: i == 0 ? AppColors.brand : Colors.transparent,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(icons[i], size: i == 0 ? 17 : 18, color: i == 0 ? Colors.white : AppColors.text2),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        i < 3 ? s.actions[i] : '',
+                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: i == 0 ? AppColors.brand : AppColors.text2),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _onAction(String a) {
+    if (a == '我的') {
+      Navigator.of(context).push(CupertinoPageRoute(builder: (_) => ProfilePage(onServerChanged: () { if (mounted) _load(reset: true); })));
+      return;
+    }
+    _showSnack('$a：保留现有能力，下一步接入');
+  }
+
+  void _showSnack(String msg) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(msg, style: const TextStyle(fontSize: 12)),
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: const Color(0xF012201C),
+      duration: const Duration(milliseconds: 1400),
+    ));
+  }
+}

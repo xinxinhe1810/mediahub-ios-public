@@ -1,0 +1,304 @@
+import 'dart:async';
+
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+import '../player/mh_video.dart';
+
+import '../api/mediahub_api.dart';
+import '../models/models.dart';
+import '../theme/tokens.dart';
+import '../widgets/media_card.dart';
+
+class DyFeedPage extends StatefulWidget {
+  final SourceDef source;
+  final List<MediaItem> items;
+  final int initialIndex;
+  const DyFeedPage({super.key, required this.source, required this.items, required this.initialIndex});
+
+  @override
+  State<DyFeedPage> createState() => _DyFeedPageState();
+}
+
+class _DyFeedPageState extends State<DyFeedPage> {
+  late final PageController _pageController;
+  late int _index;
+  final Map<int, MhVideoController> _controllers = {};
+  final Set<int> _loading = {};
+  final Set<int> _liked = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _index = widget.initialIndex.clamp(0, widget.items.isEmpty ? 0 : widget.items.length - 1);
+    _pageController = PageController(initialPage: _index);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _ensure(_index, play: true);
+      _ensure(_index + 1);
+    });
+  }
+
+  Future<void> _ensure(int i, {bool play = false}) async {
+    if (i < 0 || i >= widget.items.length) return;
+    var c = _controllers[i];
+    if (c == null) {
+      if (_loading.contains(i)) return;
+      _loading.add(i);
+      try {
+        final it = widget.items[i];
+        final d = await MediaHubApi.instance.detail(widget.source.key, it.id);
+        final vid = d.id.isNotEmpty ? d.id : it.id;
+        final epNo = d.eps.isNotEmpty && d.eps.first.ep > 0 ? d.eps.first.ep : 1;
+        final info = await MediaHubApi.instance.playInfo(widget.source.key, vid, ep: epNo);
+        var created = MhVideoController.networkUrl(Uri.parse(info.url), httpHeaders: info.headers);
+        try {
+          await created.initialize();
+        } catch (_) {
+          if (info.route == 'proxy') rethrow;
+          try { await created.dispose(); } catch (_) {}
+          created = MhVideoController.networkUrl(Uri.parse(MediaHubApi.playUrl(widget.source.key, vid, ep: epNo)));
+          await created.initialize();
+        }
+        await created.setLooping(true);
+        if (!mounted) {
+          await created.dispose();
+          return;
+        }
+        setState(() => _controllers[i] = created);
+        c = created;
+      } catch (_) {
+        // 失败时保留封面和播放按钮，用户可重试
+      } finally {
+        _loading.remove(i);
+      }
+    }
+    if (!mounted || c == null || !c.value.isInitialized) return;
+    if (play && _index == i) {
+      await c.play();
+    }
+  }
+
+  void _pauseAllExcept(int keep) {
+    for (final e in _controllers.entries) {
+      if (e.key != keep && e.value.value.isPlaying) e.value.pause();
+    }
+  }
+
+  void _disposeFar(int around) {
+    final far = _controllers.keys.where((i) => (i - around).abs() > 2).toList();
+    for (final i in far) {
+      final c = _controllers.remove(i);
+      c?.dispose();
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final c in _controllers.values) {
+      c.dispose();
+    }
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(
+        children: [
+          PageView.builder(
+            controller: _pageController,
+            scrollDirection: Axis.vertical,
+            itemCount: widget.items.length,
+            onPageChanged: (i) {
+              _pauseAllExcept(i);
+              setState(() => _index = i);
+              _ensure(i, play: true);
+              _ensure(i + 1);
+              _disposeFar(i);
+            },
+            itemBuilder: (_, i) => _FeedPage(
+              item: widget.items[i],
+              index: i,
+              total: widget.items.length,
+              controller: _controllers[i],
+              liked: _liked.contains(i),
+              onTap: () async {
+                final c = _controllers[i];
+                if (c != null && c.value.isInitialized) {
+                  if (c.value.isPlaying) {
+                    await c.pause();
+                  } else {
+                    await c.play();
+                  }
+                  setState(() {});
+                } else {
+                  _ensure(i, play: true);
+                }
+              },
+              onDoubleTap: () => setState(() {
+                if (!_liked.add(i)) _liked.remove(i);
+              }),
+              onLongPressStart: () => _controllers[i]?.setPlaybackSpeed(2.0),
+              onLongPressEnd: () => _controllers[i]?.setPlaybackSpeed(1.0),
+              onRetry: () => _ensure(i, play: true),
+            ),
+          ),
+          Positioned(
+            left: 8,
+            top: MediaQuery.of(context).padding.top + 4,
+            child: Container(
+              decoration: BoxDecoration(color: const Color(0x66000000), shape: BoxShape.circle, border: Border.all(color: const Color(0x22FFFFFF))),
+              child: IconButton(
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white, size: 18),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FeedPage extends StatelessWidget {
+  final MediaItem item;
+  final int index;
+  final int total;
+  final MhVideoController? controller;
+  final bool liked;
+  final VoidCallback onTap;
+  final VoidCallback onDoubleTap;
+  final VoidCallback onLongPressStart;
+  final VoidCallback onLongPressEnd;
+  final VoidCallback onRetry;
+
+  const _FeedPage({
+    required this.item,
+    required this.index,
+    required this.total,
+    required this.controller,
+    required this.liked,
+    required this.onTap,
+    required this.onDoubleTap,
+    required this.onLongPressStart,
+    required this.onLongPressEnd,
+    required this.onRetry,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final img = MediaHubApi.imageUrl(item.cover);
+    final c = controller;
+    final ready = c != null && c.value.isInitialized && !c.value.hasError;
+    final playing = ready && c.value.isPlaying;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      onDoubleTap: onDoubleTap,
+      onLongPressStart: (_) => onLongPressStart(),
+      onLongPressEnd: (_) => onLongPressEnd(),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Container(color: const Color(0xFF0A1412)),
+          if (ready)
+            FittedBox(
+              fit: BoxFit.cover,
+              clipBehavior: Clip.hardEdge,
+              child: SizedBox(
+                width: c.value.size.width > 0 ? c.value.size.width : 1280,
+                height: c.value.size.height > 0 ? c.value.size.height : 720,
+                child: c.buildVideo(),
+              ),
+            )
+          else if (img.isNotEmpty)
+            Image.network(img, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink()),
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: [0, .35, .65, 1],
+                colors: [Color(0x55000000), Color(0x00000000), Color(0x44000000), Color(0xDD000000)],
+              ),
+            ),
+          ),
+          if (!playing)
+            Center(
+              child: InkWell(
+                onTap: onRetry,
+                customBorder: const CircleBorder(),
+                child: Container(
+                  width: 62,
+                  height: 62,
+                  decoration: const BoxDecoration(color: Color(0x77FFFFFF), shape: BoxShape.circle),
+                  child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 36),
+                ),
+              ),
+            ),
+          Positioned(
+            right: 12,
+            bottom: 130,
+            child: Column(
+              children: [
+                _sideAction(Icons.favorite_rounded, liked ? '已喜欢' : '喜欢', liked ? AppColors.accent : Colors.white, onTap: onDoubleTap),
+                const SizedBox(height: 18),
+                _sideAction(Icons.mode_comment_rounded, '评论', Colors.white),
+                const SizedBox(height: 18),
+                _sideAction(Icons.bookmark_rounded, '收藏', Colors.white),
+                const SizedBox(height: 18),
+                _sideAction(Icons.ios_share_rounded, '分享', Colors.white),
+              ],
+            ),
+          ),
+          Positioned(
+            left: 16,
+            right: 78,
+            bottom: 28 + MediaQuery.of(context).padding.bottom,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const BadgePill('竖屏'),
+                    const SizedBox(width: 6),
+                    Text('${index + 1} / $total', style: const TextStyle(color: Colors.white60, fontSize: 10)),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(item.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700, height: 1.35)),
+                const SizedBox(height: 8),
+                Text(
+                  item.author.isNotEmpty ? '@${item.author}' : '抖阴 · ${item.score.isNotEmpty ? "热度 ${item.score}" : "长按 2x 加速"}',
+                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                ),
+                const SizedBox(height: 14),
+                const Text('上滑看下一条 · 左边缘右滑返回 · 点空白暂停/继续 · 双击喜欢', style: TextStyle(color: Colors.white38, fontSize: 10)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sideAction(IconData icon, String label, Color color, {VoidCallback? onTap}) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Column(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: const BoxDecoration(color: Color(0x55000000), shape: BoxShape.circle),
+            child: Icon(icon, color: color, size: 23),
+          ),
+          const SizedBox(height: 4),
+          Text(label, style: const TextStyle(color: Colors.white70, fontSize: 9, fontWeight: FontWeight.w500)),
+        ],
+      ),
+    );
+  }
+}

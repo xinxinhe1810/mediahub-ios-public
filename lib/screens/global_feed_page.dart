@@ -1,0 +1,751 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter/cupertino.dart';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import '../player/mh_video.dart';
+import '../services/route_prefs.dart';
+
+import '../api/mediahub_api.dart';
+import '../data/sources.dart';
+import '../models/models.dart';
+import '../services/playback_resume.dart';
+import '../state/privacy.dart';
+import '../theme/tokens.dart';
+import '../widgets/media_card.dart';
+import '../widgets/privacy_eye.dart';
+import 'detail_page.dart';
+
+/// 全站推荐流（对齐 Web /feed）：纵向 PageView、分页、按源/主题混排。
+class GlobalFeedPage extends StatefulWidget {
+  final VoidCallback? onOpenSources;
+  final VoidCallback? onSearch;
+  const GlobalFeedPage({super.key, this.onOpenSources, this.onSearch});
+
+  @override
+  State<GlobalFeedPage> createState() => _GlobalFeedPageState();
+}
+
+class _GlobalFeedPageState extends State<GlobalFeedPage> {
+  final _items = <MediaItem>[];
+  final Map<int, MhVideoController> _controllers = {};
+  final Set<int> _loading = {};
+  final Set<int> _liked = {};
+  final Map<int, String> _routeTag = {};
+  final Map<int, String?> _notice = {};
+  final Map<int, _Prepared> _prepared = {};
+  final Map<int, Future<_Prepared?>> _prepFutures = {};
+  final Map<int, _Prepared> _preparedProxy = {};
+  final Map<int, Future<_Prepared?>> _prepFuturesProxy = {};
+  final Set<int> _preferProxy = {};
+  final Map<int, bool> _controllerProxy = {};
+  final Set<int> _retrying = {};
+  Future<void> _prefetchChain = Future.value();
+  final Map<int, Timer> _noticeTimers = {};
+  late final PageController _pageController;
+  int _index = 0;
+  int _page = 1;
+  bool _initialLoading = true;
+  bool _loadingMore = false;
+  bool _end = false;
+  bool _failed = false;
+  int _seq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _pageController = PageController();
+    _load(reset: true);
+  }
+
+  Future<void> _load({bool reset = false}) async {
+    if (_loadingMore || _end) return;
+    final seq = ++_seq;
+    if (reset) {
+      for (final c in _controllers.values) {
+        c.dispose();
+      }
+      _controllers.clear();
+      _prepared.clear();
+      _prepFutures.clear();
+      _preparedProxy.clear();
+      _prepFuturesProxy.clear();
+      _controllerProxy.clear();
+      _preferProxy.clear();
+      _retrying.clear();
+      setState(() {
+        _initialLoading = true;
+        _failed = false;
+        _items.clear();
+        _page = 1;
+        _end = false;
+        _routeTag.clear();
+        _notice.clear();
+      });
+    } else {
+      setState(() => _loadingMore = true);
+    }
+    try {
+      final r = await MediaHubApi.instance.recFeed(page: _page, size: 20);
+      if (!mounted || seq != _seq) return;
+      final seen = _items.map((e) => '${e.src}/${e.id}').toSet();
+      final add = <MediaItem>[];
+      for (final it in r.items) {
+        final k = '${it.src}/${it.id}';
+        if (seen.add(k)) add.add(it);
+      }
+      setState(() {
+        _items.addAll(add);
+        _initialLoading = false;
+        _loadingMore = false;
+        _end = r.items.isEmpty || add.isEmpty;
+        _page += 1;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _items.isNotEmpty) {
+          _ensure(_index, play: true);
+          _prefetchAround(_index);
+        }
+      });
+    } catch (_) {
+      if (!mounted || seq != _seq) return;
+      setState(() {
+        _initialLoading = false;
+        _loadingMore = false;
+        if (reset) _failed = true;
+      });
+    }
+  }
+
+  Future<_Prepared?> _prepare(int i, {bool? forceProxy, bool forceDirect = false}) {
+    if (i < 0 || i >= _items.length) return Future.value(null);
+    final fp = forceProxy ?? _preferProxy.contains(i);
+    final cache = fp ? _preparedProxy : _prepared;
+    final pendingMap = fp ? _prepFuturesProxy : _prepFutures;
+    final hit = cache[i];
+    if (hit != null) return Future.value(hit);
+    final pending = pendingMap[i];
+    if (pending != null) return pending;
+    final fut = _doPrepare(i, fp, forceDirect);
+    pendingMap[i] = fut;
+    fut.whenComplete(() {
+      if (pendingMap[i] == fut) pendingMap.remove(i);
+    });
+    return fut;
+  }
+
+  Future<_Prepared?> _doPrepare(int i, bool forceProxy, bool forceDirect) async {
+    final it = _items[i];
+    try {
+      final d = await MediaHubApi.instance.detail(it.src, it.id);
+      final vid = d.id.isNotEmpty ? d.id : it.id;
+      final epNo = d.eps.isNotEmpty && d.eps.first.ep > 0 ? d.eps.first.ep : 1;
+      final info = await MediaHubApi.instance.playInfo(it.src, vid, ep: epNo, forceProxy: forceProxy, forceDirect: forceDirect);
+      final p = _Prepared(it: it, vid: vid, epNo: epNo, info: info);
+      if (!mounted) return p;
+      (forceProxy ? _preparedProxy : _prepared)[i] = p;
+      final label = info.route == 'proxy' ? '代理' : (info.route == 'local' ? '本地' : 'CDN');
+      setState(() => _routeTag[i] = label);
+      // 预热首片，不阻塞当前起播
+      _warmFirstSegment(info);
+      return p;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _warmFirstSegment(PlayInfo info) async {
+    try {
+      final uri = Uri.parse(info.url);
+      if (!info.url.contains('.m3u8')) {
+        await http.get(uri, headers: {...info.headers, 'Range': 'bytes=0-65535'}).timeout(const Duration(seconds: 5));
+        return;
+      }
+      final r = await http.get(uri, headers: info.headers).timeout(const Duration(seconds: 6));
+      if (r.statusCode < 200 || r.statusCode >= 300) return;
+      await _warmPlaylistText(utf8.decode(r.bodyBytes, allowMalformed: true), uri, info.headers, 0);
+    } catch (_) {
+      // 预热失败不影响正常播放
+    }
+  }
+
+  Future<void> _warmPlaylistText(String text, Uri base, Map<String, String> headers, int depth) async {
+    if (depth > 1) return;
+    final lines = text.split('\n');
+    String? variant;
+    String? firstSeg;
+    String? keyUrl;
+    var expectVariant = false;
+    for (final raw in lines) {
+      final line = raw.trim();
+      if (line.isEmpty) continue;
+      if (line.startsWith('#EXT-X-STREAM-INF')) {
+        expectVariant = true;
+        continue;
+      }
+      if (line.startsWith('#EXT-X-KEY')) {
+        final m = RegExp(r'URI="([^"]+)"').firstMatch(line);
+        if (m != null) keyUrl ??= m.group(1);
+        continue;
+      }
+      if (line.startsWith('#')) continue;
+      if (expectVariant) {
+        variant ??= line;
+        break;
+      }
+      firstSeg ??= line;
+      break;
+    }
+    if (variant != null) {
+      final vu = base.resolve(variant);
+      final vr = await http.get(vu, headers: headers).timeout(const Duration(seconds: 6));
+      if (vr.statusCode >= 200 && vr.statusCode < 300) {
+        await _warmPlaylistText(utf8.decode(vr.bodyBytes, allowMalformed: true), vu, headers, depth + 1);
+      }
+      return;
+    }
+    if (keyUrl != null) {
+      try {
+        await http.get(base.resolve(keyUrl), headers: headers).timeout(const Duration(seconds: 4));
+      } catch (_) {}
+    }
+    if (firstSeg != null) {
+      final su = base.resolve(firstSeg);
+      await http.get(su, headers: {...headers, 'Range': 'bytes=0-65535'}).timeout(const Duration(seconds: 6));
+    }
+  }
+
+  void _prefetchAround(int center) {
+    final order = [center + 1, center - 1, center + 2, center - 2, center + 3, center - 3];
+    _prefetchChain = _prefetchChain.then((_) async {
+      for (final j in order) {
+        if (!mounted) return;
+        if ((j - _index).abs() > 3) continue;
+        await _prepare(j);
+      }
+    });
+  }
+
+  Future<void> _ensure(int i, {bool play = false}) async {
+    if (i < 0 || i >= _items.length) return;
+    final src = _items[i].src;
+    var fp = _preferProxy.contains(i);
+    final manual = await RoutePrefs.manualVideo(src);
+    if (manual == 'proxy') fp = true;
+    if (manual == 'direct') fp = false;
+    final forceDirect = manual == 'direct';
+    var c = _controllers[i];
+    if (c != null && _controllerProxy[i] != fp) {
+      _controllers.remove(i);
+      _controllerProxy.remove(i);
+      try { await c.dispose(); } catch (_) {}
+      c = null;
+    }
+    if (c == null) {
+      if (_loading.contains(i)) return;
+      _loading.add(i);
+      try {
+        if (mounted) setState(() => _notice[i] = '解析播放线路中…');
+        final it = _items[i];
+        final p = await _prepare(i, forceProxy: fp, forceDirect: forceDirect);
+        if (p == null) throw Exception('prepare failed');
+        final info = p.info;
+        final t0 = DateTime.now();
+        var created = MhVideoController.networkUrl(Uri.parse(info.url), httpHeaders: info.headers);
+        var route = info.route;
+        try {
+          await created.initialize();
+          MediaHubApi.instance.reportRoute(it.src, 'video', route, DateTime.now().difference(t0).inMilliseconds, true);
+        } catch (_) {
+          MediaHubApi.instance.reportRoute(it.src, 'video', route, DateTime.now().difference(t0).inMilliseconds, false);
+          if (info.route == 'proxy') rethrow;
+          if (mounted) setState(() => _notice[i] = 'CDN 失败，切换代理线路…');
+          try { await created.dispose(); } catch (_) {}
+          final t1 = DateTime.now();
+          created = MhVideoController.networkUrl(Uri.parse(MediaHubApi.playUrl(it.src, p.vid, ep: p.epNo)));
+          await created.initialize();
+          MediaHubApi.instance.reportRoute(it.src, 'video', 'proxy', DateTime.now().difference(t1).inMilliseconds, true);
+          route = 'proxy';
+          _preferProxy.add(i);
+        }
+        await created.setLooping(true);
+        if (!mounted) {
+          await created.dispose();
+          return;
+        }
+        final label = route == 'proxy' ? '代理' : (route == 'local' ? '本地' : 'CDN');
+        setState(() {
+          _controllers[i] = created;
+          _controllerProxy[i] = route == 'proxy';
+          _routeTag[i] = label;
+          _notice[i] = route == 'proxy' && info.route != 'proxy' ? '已回落代理线路' : null;
+        });
+        created.addListener(() {
+          if (!mounted || _controllers[i] != created) return;
+          final v = created.value;
+          if (v.hasError) {
+            _scheduleRetry(i);
+            return;
+          }
+          if (v.isInitialized && v.position.inSeconds > 0) {
+            PlaybackResume.save(p.it.src, p.it.id, v.position);
+          }
+        });
+        _noticeTimers.remove(i)?.cancel();
+        if (_notice[i] != null) {
+          _noticeTimers[i] = Timer(const Duration(seconds: 4), () {
+            if (mounted) setState(() => _notice.remove(i));
+          });
+        }
+        c = created;
+        // 续播：恢复上次进度（太短不恢复）
+        try {
+          final sec = await PlaybackResume.load(p.it.src, p.it.id);
+          if (sec > 3 && c.value.duration.inSeconds > sec + 2) {
+            await c.seekTo(Duration(seconds: sec));
+          }
+        } catch (_) {}
+      } catch (_) {
+        if (mounted) setState(() => _notice[i] = '播放失败 · 点击重试');
+      } finally {
+        _loading.remove(i);
+      }
+    }
+    if (!mounted || c == null || !c.value.isInitialized) return;
+    if (play && _index == i) {
+      await c.play();
+      if (mounted) setState(() {});
+    }
+  }
+
+  void _scheduleRetry(int i) {
+    if (_retrying.contains(i)) return;
+    _retrying.add(i);
+    Future<void>.delayed(const Duration(milliseconds: 700), () async {
+      if (!mounted) return;
+      _preferProxy.add(i);
+      final old = _controllers.remove(i);
+      _controllerProxy.remove(i);
+      _prepared.remove(i);
+      try { await old?.dispose(); } catch (_) {}
+      if (!mounted) return;
+      setState(() {
+        _routeTag.remove(i);
+        _notice[i] = '播放中断，切换代理重试…';
+      });
+      await _ensure(i, play: true);
+      _retrying.remove(i);
+    });
+  }
+
+  Future<void> _switchRoute(int i) async {
+    final wasProxy = _preferProxy.contains(i);
+    if (wasProxy) {
+      _preferProxy.remove(i);
+    } else {
+      _preferProxy.add(i);
+    }
+    _prepared.remove(i);
+    _preparedProxy.remove(i);
+    final old = _controllers.remove(i);
+    _controllerProxy.remove(i);
+    try { await old?.dispose(); } catch (_) {}
+    if (!mounted) return;
+    final src = i >= 0 && i < _items.length ? _items[i].src : '';
+    await RoutePrefs.setManualVideo(src, wasProxy ? 'direct' : 'proxy');
+    if (!mounted) return;
+    setState(() {
+      _routeTag.remove(i);
+      _notice[i] = wasProxy ? '切换到 CDN 线路…' : '切换到代理线路…';
+    });
+    await _ensure(i, play: true);
+  }
+
+  void _savePosition(int i) {
+    final c = _controllers[i];
+    final p = _prepared[i] ?? _preparedProxy[i];
+    if (c != null && p != null && c.value.isInitialized && c.value.position.inSeconds > 0) {
+      PlaybackResume.save(p.it.src, p.it.id, c.value.position, force: true);
+    }
+  }
+
+  void _pauseAllExcept(int keep) {
+    for (final e in _controllers.entries) {
+      if (e.key != keep && e.value.value.isPlaying) e.value.pause();
+    }
+  }
+
+  void _disposeFar(int around) {
+    for (final i in _controllers.keys.where((i) => (i - around).abs() > 2).toList()) {
+      final c = _controllers.remove(i);
+      c?.dispose();
+    }
+  }
+
+  void _onPageChanged(int i) {
+    _savePosition(_index);
+    _pauseAllExcept(i);
+    setState(() => _index = i);
+    _ensure(i, play: true);
+    _prefetchAround(i);
+    _disposeFar(i);
+    if (i >= _items.length - 3 && !_end && !_loadingMore) _load();
+  }
+
+  void _openDetail(MediaItem it) {
+    final src = findSource(it.src) ??
+        SourceDef(
+          key: it.src,
+          name: it.sub.isNotEmpty ? it.sub.split(' · ').first : it.src,
+          group: '其他',
+          desc: '',
+          layout: 'poster',
+          ratio: 'video',
+          actions: const ['筛选', '收藏', '我的'],
+          tabs: const [TabDef('new', '最新')],
+        );
+    _controllers[_index]?.pause();
+    Navigator.of(context)
+        .push(CupertinoPageRoute(builder: (_) => DetailPage(source: src, item: it)))
+        .then((_) {
+      if (mounted) _ensure(_index, play: true);
+    });
+  }
+
+  @override
+  void dispose() {
+    for (final i in _controllers.keys) {
+      _savePosition(i);
+    }
+    for (final t in _noticeTimers.values) {
+      t.cancel();
+    }
+    for (final c in _controllers.values) {
+      c.dispose();
+    }
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(
+        children: [
+          if (_initialLoading)
+            const Center(child: CupertinoActivityIndicator(radius: 16, color: Colors.white))
+          else if (_failed && _items.isEmpty)
+            Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('推荐流加载失败', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                  const SizedBox(height: 10),
+                  CupertinoButton(
+                    color: AppColors.brand,
+                    onPressed: () => _load(reset: true),
+                    child: const Text('重试'),
+                  ),
+                ],
+              ),
+            )
+          else if (_items.isEmpty)
+            const Center(child: Text('暂时没有推荐内容', style: TextStyle(color: Colors.white70)))
+          else
+            PageView.builder(
+              controller: _pageController,
+              scrollDirection: Axis.vertical,
+              itemCount: _items.length,
+              onPageChanged: _onPageChanged,
+              itemBuilder: (_, i) => ValueListenableBuilder<bool>(
+                valueListenable: Privacy.enabled,
+                builder: (_, priv, __) => _FeedSlide(
+                item: _items[i],
+                index: i,
+                total: _items.length,
+                controller: _controllers[i],
+                liked: _liked.contains(i),
+                privacy: priv,
+                routeTag: _routeTag[i],
+                notice: _notice[i],
+                onTap: () async {
+                  final c = _controllers[i];
+                  if (c != null && c.value.isInitialized) {
+                    if (c.value.isPlaying) {
+                      await c.pause();
+                    } else {
+                      await c.play();
+                    }
+                    setState(() {});
+                  } else {
+                    _ensure(i, play: true);
+                  }
+                },
+                onDoubleTap: () => setState(() {
+                  if (!_liked.add(i)) _liked.remove(i);
+                }),
+                onDetail: () => _openDetail(_items[i]),
+                onRetry: () => _ensure(i, play: true),
+                onSwitchRoute: () => _switchRoute(i),
+                ),
+              ),
+            ),
+          if (_loadingMore)
+            const Positioned(
+              right: 14,
+              bottom: 96,
+              child: CupertinoActivityIndicator(radius: 10, color: Colors.white70),
+            ),
+          // 顶部：来源 + 搜索
+          Positioned(
+            left: 10,
+            right: 10,
+            top: MediaQuery.of(context).padding.top + 6,
+            child: Row(
+              children: [
+                _topBtn(Icons.layers_outlined, '来源', widget.onOpenSources),
+                const Spacer(),
+                const PrivacyEyeButton(dark: true),
+                const SizedBox(width: 6),
+                _topBtn(Icons.search_rounded, '', widget.onSearch),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _topBtn(IconData icon, String label, VoidCallback? onTap) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: EdgeInsets.symmetric(horizontal: label.isEmpty ? 9 : 11, vertical: 7),
+        decoration: BoxDecoration(
+          color: const Color(0x66000000),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: const Color(0x22FFFFFF)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: Colors.white, size: 18),
+            if (label.isNotEmpty) ...[
+              const SizedBox(width: 4),
+              Text(label, style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600)),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FeedSlide extends StatelessWidget {
+  final MediaItem item;
+  final int index;
+  final int total;
+  final MhVideoController? controller;
+  final bool liked;
+  final bool privacy;
+  final String? routeTag;
+  final String? notice;
+  final VoidCallback onTap;
+  final VoidCallback onDoubleTap;
+  final VoidCallback onDetail;
+  final VoidCallback onRetry;
+  final VoidCallback onSwitchRoute;
+
+  const _FeedSlide({
+    required this.item,
+    required this.index,
+    required this.total,
+    required this.controller,
+    required this.liked,
+    this.privacy = false,
+    this.routeTag,
+    this.notice,
+    required this.onTap,
+    required this.onDoubleTap,
+    required this.onDetail,
+    required this.onRetry,
+    required this.onSwitchRoute,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final img = MediaHubApi.imageUrl(item.cover);
+    final c = controller;
+    final ready = c != null && c.value.isInitialized && !c.value.hasError;
+    final playing = ready && c.value.isPlaying;
+    final srcName = item.sub.isNotEmpty ? item.sub.split(' · ').first : sourceLabel(item.src);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      onDoubleTap: onDoubleTap,
+      child: privacy
+          ? ImageFiltered(
+              imageFilter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+              child: _visual(context, img, c, ready, playing, srcName),
+            )
+          : _visual(context, img, c, ready, playing, srcName),
+    );
+  }
+
+  Widget _visual(BuildContext context, String img, MhVideoController? c, bool ready, bool playing, String srcName) {
+    return Stack(
+        fit: StackFit.expand,
+        children: [
+          Container(color: const Color(0xFF0A1412)),
+          if (ready)
+            FittedBox(
+              fit: BoxFit.cover,
+              clipBehavior: Clip.hardEdge,
+              child: SizedBox(
+                width: c!.value.size.width > 0 ? c.value.size.width : 1280,
+                height: c.value.size.height > 0 ? c.value.size.height : 720,
+                child: c.buildVideo(),
+              ),
+            )
+          else if (img.isNotEmpty)
+            Image.network(img, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink()),
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: [0, .35, .65, 1],
+                colors: [Color(0x55000000), Color(0x00000000), Color(0x44000000), Color(0xDD000000)],
+              ),
+            ),
+          ),
+          if (notice != null || routeTag != null)
+            Positioned(
+              left: 14,
+              top: MediaQuery.of(context).padding.top + 58,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (notice != null)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: const Color(0x99000000),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: const Color(0x44FFFFFF)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (notice!.contains('中') || notice!.contains('切换'))
+                            const SizedBox(width: 10, height: 10, child: CircularProgressIndicator(strokeWidth: 1.5, color: Colors.white70))
+                          else
+                            const Icon(Icons.info_outline_rounded, size: 12, color: Colors.white70),
+                          const SizedBox(width: 6),
+                          Text(notice!, style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w600)),
+                        ],
+                      ),
+                    ),
+                  if (routeTag != null && notice == null)
+                    GestureDetector(
+                      onTap: onSwitchRoute,
+                      child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0x99000000),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: routeTag == '代理' ? const Color(0x66FFD08A) : const Color(0x669FE3B4)),
+                      ),
+                      child: Text(
+                        routeTag == '代理' ? '代理' : (routeTag == '本地' ? '本地' : 'CDN'),
+                        style: TextStyle(color: routeTag == '代理' ? const Color(0xFFFFD08A) : const Color(0xFF9FE3B4), fontSize: 10, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    ),
+                ],
+              ),
+            ),
+          if (!playing)
+            Center(
+              child: InkWell(
+                onTap: onRetry,
+                customBorder: const CircleBorder(),
+                child: Container(
+                  width: 58,
+                  height: 58,
+                  decoration: const BoxDecoration(color: Color(0x77FFFFFF), shape: BoxShape.circle),
+                  child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 34),
+                ),
+              ),
+            ),
+          Positioned(
+            right: 12,
+            bottom: 118,
+            child: Column(
+              children: [
+                _sideAction(Icons.favorite_rounded, liked ? '已喜欢' : '喜欢', liked ? AppColors.accent : Colors.white, onTap: onDoubleTap),
+                const SizedBox(height: 16),
+                _sideAction(Icons.swap_horiz_rounded, routeTag == null ? '切线路' : (routeTag == '代理' ? '切 CDN' : '切代理'), Colors.white, onTap: onSwitchRoute),
+                const SizedBox(height: 16),
+                _sideAction(Icons.info_outline_rounded, '详情', Colors.white, onTap: onDetail),
+              ],
+            ),
+          ),
+          Positioned(
+            left: 16,
+            right: 72,
+            bottom: 24 + MediaQuery.of(context).padding.bottom,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    BadgePill(srcName),
+                    const SizedBox(width: 6),
+                    Text('${index + 1} / $total', style: const TextStyle(color: Colors.white60, fontSize: 10)),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(item.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700, height: 1.35)),
+                const SizedBox(height: 8),
+                Text('上滑下一条 · 轻点暂停/继续 · 双击喜欢', style: const TextStyle(color: Colors.white38, fontSize: 10)),
+              ],
+            ),
+          ),
+        ],
+    );
+  }
+
+  Widget _sideAction(IconData icon, String label, Color color, {VoidCallback? onTap}) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Column(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: const BoxDecoration(color: Color(0x55000000), shape: BoxShape.circle),
+            child: Icon(icon, color: color, size: 22),
+          ),
+          const SizedBox(height: 4),
+          Text(label, style: const TextStyle(color: Colors.white70, fontSize: 9, fontWeight: FontWeight.w500)),
+        ],
+      ),
+    );
+  }
+}
+
+
+class _Prepared {
+  final MediaItem it;
+  final String vid;
+  final int epNo;
+  final PlayInfo info;
+  const _Prepared({required this.it, required this.vid, required this.epNo, required this.info});
+}
