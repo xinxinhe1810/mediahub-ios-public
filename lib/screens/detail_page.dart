@@ -762,7 +762,8 @@ class _DetailPageState extends State<DetailPage> {
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
                                             if (_doneEps.contains(d.eps[i].ep > 0 ? d.eps[i].ep : i + 1)) ...[
-                                              ClipRRect(
+                                              PrivacyBlur(
+                                                child: ClipRRect(
                                                 borderRadius: BorderRadius.circular(6),
                                                 child: Image.network(
                                                   MediaHubApi.epThumbUrl(widget.source.key, _vid, d.eps[i].ep > 0 ? d.eps[i].ep : i + 1, d.title),
@@ -771,7 +772,7 @@ class _DetailPageState extends State<DetailPage> {
                                                   fit: BoxFit.cover,
                                                   errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                                                 ),
-                                              ),
+                                              )),
                                               const SizedBox(height: 4),
                                             ],
                                             Text(

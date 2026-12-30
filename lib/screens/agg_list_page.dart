@@ -8,6 +8,7 @@ import '../models/models.dart';
 import '../theme/tokens.dart';
 import '../widgets/media_card.dart';
 import '../widgets/privacy_eye.dart';
+import 'board98_page.dart';
 import 'detail_page.dart';
 
 /// 全站聚合页：/all/videos、/all/images、/all/posts
@@ -116,7 +117,7 @@ class _AggListPageState extends State<AggListPage> {
                     style: FilledButton.styleFrom(backgroundColor: AppColors.brand),
                     onPressed: () async {
                       Navigator.pop(ctx);
-                      setState(() => _filters = temp);
+                      setState(() { _filters = temp; _srcFilter = null; });
                       try {
                         final sp = await SharedPreferences.getInstance();
                         if (temp.isEmpty) { await sp.remove(_filterPrefKey); } else { await sp.setStringList(_filterPrefKey, temp); }
@@ -159,6 +160,7 @@ class _AggListPageState extends State<AggListPage> {
       setState(() {
         _loading = true;
         _failed = false;
+        _srcFilter = null;
         _items.clear();
         _page = 1;
         _end = false;
@@ -206,6 +208,10 @@ class _AggListPageState extends State<AggListPage> {
   }
 
   void _open(MediaItem it) {
+    if (it.src == '98t') {
+      Navigator.of(context).push(CupertinoPageRoute(builder: (_) => Thread98Page(tid: it.id, title: it.title)));
+      return;
+    }
     Navigator.of(context).push(CupertinoPageRoute(
       builder: (_) => DetailPage(source: _sourceFor(it), item: it),
     ));
@@ -289,10 +295,39 @@ class _AggListPageState extends State<AggListPage> {
                 ),
                 if (_filters.isNotEmpty) ...[
                   const SizedBox(width: 8),
-                  TextButton(onPressed: () async { setState(() => _filters = []); try { final sp = await SharedPreferences.getInstance(); await sp.remove(_filterPrefKey); } catch (_) {} _load(reset: true); }, child: const Text('清空', style: TextStyle(fontSize: 11))),
+                  TextButton(onPressed: () async { setState(() { _filters = []; _srcFilter = null; }); try { final sp = await SharedPreferences.getInstance(); await sp.remove(_filterPrefKey); } catch (_) {} _load(reset: true); }, child: const Text('清空', style: TextStyle(fontSize: 11))),
                 ],
               ]),
             ),
+            if (_filters.isNotEmpty)
+              SizedBox(
+                height: 34,
+                child: ListView.separated(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _filters.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 6),
+                  itemBuilder: (_, i) {
+                    final k = _filters[i];
+                    String label = k;
+                    for (final s in _catalog) {
+                      if ('${s['src']}:'.allMatches(k).isNotEmpty) {
+                        for (final t in ((s['tabs'] is List) ? s['tabs'] as List : const [])) {
+                          if (t is Map && '$k' == '${s['src']}:${t['key']}') { label = '${s['name']} · ${t['label']}'; }
+                        }
+                      }
+                    }
+                    return InputChip(
+                      label: Text(label, style: const TextStyle(fontSize: 10)),
+                      onDeleted: () async {
+                        setState(() { _filters = List<String>.from(_filters)..remove(k); _srcFilter = null; });
+                        try { final sp = await SharedPreferences.getInstance(); await sp.setStringList(_filterPrefKey, _filters); } catch (_) {}
+                        _load(reset: true);
+                      },
+                    );
+                  },
+                ),
+              ),
             if (!_filtersReady)
               const Padding(padding: EdgeInsets.all(8), child: LinearProgressIndicator(minHeight: 2)),
             Expanded(
