@@ -42,6 +42,7 @@ class _RouteImageState extends State<RouteImage> {
   bool _webBusy = false;
   bool _webSlotHeld = false;
   int _resolveSeq = 0;
+  int _webAttempt = 0;
   DateTime? _t0;
   bool _reported = false;
 
@@ -58,6 +59,7 @@ class _RouteImageState extends State<RouteImage> {
     super.didUpdateWidget(oldWidget);
     if (widget.url != oldWidget.url || widget.src != oldWidget.src) {
       _resolveSeq++;
+      _webAttempt++;
       _webTimer?.cancel();
       _webCtrl = null;
       _webBusy = false;
@@ -123,6 +125,7 @@ class _RouteImageState extends State<RouteImage> {
     await RoutePrefs.setManualImg(widget.src, null);
     if (!mounted) return;
     MediaHubApi.clearImageRouteCache(widget.src);
+    _webAttempt++;
     _webTimer?.cancel();
     _webCtrl = null;
     _webBusy = false;
@@ -285,7 +288,9 @@ class _RouteImageState extends State<RouteImage> {
     if (_webBusy || !mounted || _webBytes != null) return;
     _webBusy = true;
     _failed = false;
+    final attempt = ++_webAttempt;
     final allowed = await MediaHubApi.instance.imageWebviewAllowed(widget.src);
+    if (attempt != _webAttempt) return;
     if (!allowed || !mounted) {
       _webBusy = false;
       if (mounted) setState(() { _failed = true; if (_route == 'webview') _route = 'proxy'; });
@@ -306,10 +311,20 @@ class _RouteImageState extends State<RouteImage> {
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
         ..setBackgroundColor(const Color(0x00000000))
         ..setNavigationDelegate(NavigationDelegate(
+          onNavigationRequest: (r) {
+            try {
+              final target = Uri.parse(url);
+              final req = Uri.parse(r.url);
+              if (req.host == target.host) return NavigationDecision.navigate;
+            } catch (_) {}
+            return NavigationDecision.prevent;
+          },
           onPageFinished: (_) async {
+            if (!mounted || attempt != _webAttempt || !identical(_webCtrl, c)) return;
             try {
               final raw = await c.runJavaScriptReturningResult(WebViewImageResolver.extractScript);
               final bytes = WebViewImageResolver.decodeResult(raw);
+              if (!mounted || attempt != _webAttempt || !identical(_webCtrl, c)) return;
               if (bytes != null && bytes.isNotEmpty) {
                 if (mounted) {
                   setState(() {
@@ -326,14 +341,14 @@ class _RouteImageState extends State<RouteImage> {
                 return;
               }
             } catch (_) {}
-            _webFailed();
+            _webFailed(attempt);
           },
-          onWebResourceError: (e) { if (e.isForMainFrame ?? true) _webFailed(); },
+          onWebResourceError: (e) { if (e.isForMainFrame == true) _webFailed(attempt); },
         ));
       _webCtrl = c;
       c.loadRequest(Uri.parse(url));
       _webTimer?.cancel();
-      _webTimer = Timer(const Duration(seconds: 12), _webFailed);
+      _webTimer = Timer(const Duration(seconds: 12), () => _webFailed(attempt));
       setState(() {});
     } catch (_) {
       _webBusy = false;
@@ -343,8 +358,9 @@ class _RouteImageState extends State<RouteImage> {
     }
   }
 
-  void _webFailed() {
+  void _webFailed([int? attempt]) {
     if (!mounted) return;
+    if (attempt != null && attempt != _webAttempt) return;
     if (!_webBusy && _failed) return;
     _webTimer?.cancel();
     _webCtrl = null;

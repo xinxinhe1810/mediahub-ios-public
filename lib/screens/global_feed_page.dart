@@ -250,9 +250,18 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
       try { await c.dispose(); } catch (_) {}
       c = null;
     }
+    if (c != null && (!c.value.isInitialized || c.value.hasError)) {
+      _controllers.remove(i);
+      _controllerProxy.remove(i);
+      try { await c.dispose(); } catch (_) {}
+      c = null;
+      _prepared.remove(i);
+      _preparedProxy.remove(i);
+    }
     if (c == null) {
       if (_loading.contains(i)) return;
       _loading.add(i);
+      late MhVideoController created;
       try {
         if (mounted) setState(() => _notice[i] = '解析播放线路中…');
         final it = _items[i];
@@ -260,7 +269,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
         if (p == null) throw Exception('prepare failed');
         final info = p.info;
         final t0 = DateTime.now();
-        var created = MhVideoController.networkUrl(Uri.parse(info.url), httpHeaders: info.headers);
+        created = MhVideoController.networkUrl(Uri.parse(info.url), httpHeaders: info.headers);
         var route = info.route;
         try {
           await created.initialize();
@@ -276,6 +285,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
           MediaHubApi.instance.reportRoute(it.src, 'video', 'proxy', DateTime.now().difference(t1).inMilliseconds, true);
           route = 'proxy';
           _preferProxy.add(i);
+          if (manual == 'direct') await RoutePrefs.setManualVideo(it.src, 'proxy');
         }
         await created.setLooping(true);
         if (!mounted) {
@@ -316,6 +326,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
           }
         } catch (_) {}
       } catch (_) {
+        try { await created.dispose(); } catch (_) {}
         if (mounted) setState(() => _notice[i] = '播放失败 · 点击重试');
       } finally {
         _loading.remove(i);

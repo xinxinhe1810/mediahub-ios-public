@@ -139,6 +139,7 @@ class MhVideoController {
     _fallback = c;
     _usingFallback = true;
     c.addListener(() {
+      if (_disposed) return;
       final v = c.value;
       value.isInitialized = v.isInitialized;
       value.hasError = v.hasError;
@@ -148,7 +149,14 @@ class MhVideoController {
       value.size = v.size;
       _notify();
     });
-    await c.initialize().timeout(const Duration(seconds: 12));
+    try {
+      await c.initialize().timeout(const Duration(seconds: 12));
+    } catch (e) {
+      try { await c.dispose(); } catch (_) {}
+      if (identical(_fallback, c)) _fallback = null;
+      _usingFallback = false;
+      rethrow;
+    }
     value.isInitialized = true;
     _notify();
   }

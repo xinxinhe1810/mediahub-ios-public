@@ -60,7 +60,7 @@ class LocalHlsProxy {
 
   String _wrap(String absoluteUrl, Map<String, String> headers) {
     final k = _key(absoluteUrl);
-    if (_headers.length >= 1024) {
+    if (_headers.length >= 16384) {
       _headers.remove(_headers.keys.first);
     }
     _headers[k] = Map<String, String>.from(headers);
@@ -89,11 +89,11 @@ class LocalHlsProxy {
       await _ensureStarted();
       final wrapped = _wrap(url, headers);
       // 先拉一次 playlist 验证可用（也顺便让代理缓存分片）
-      final client = HttpClient();
+      final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
       try {
-        final req = await client.getUrl(Uri.parse(wrapped));
-        final resp = await req.close();
-        await resp.drain<void>();
+        final req = await client.getUrl(Uri.parse(wrapped)).timeout(const Duration(seconds: 5));
+        final resp = await req.close().timeout(const Duration(seconds: 6));
+        await resp.drain<void>().timeout(const Duration(seconds: 6));
         if (resp.statusCode < 200 || resp.statusCode >= 300) return url;
       } finally {
         client.close(force: true);
@@ -189,12 +189,14 @@ class LocalHlsProxy {
         return;
       }
       final k = seg[3];
-      if (!_headers.containsKey(k)) {
+      String upstream;
+      try {
+        upstream = utf8.decode(base64Url.decode(k));
+      } catch (_) {
         req.response.statusCode = HttpStatus.notFound;
         await req.response.close();
         return;
       }
-      final upstream = utf8.decode(base64Url.decode(k));
       final headers = _headers[k] ?? const <String, String>{};
       var acquired = false;
       final range = req.headers.value(HttpHeaders.rangeHeader);
@@ -254,9 +256,7 @@ class LocalHlsProxy {
           if (isFullGet && upResp.statusCode == 200) {
             _misses++;
             if (bytes.isNotEmpty) await _diskWrite(upstream, bytes);
-            _segCache[upstream] = bytes;
-            _segType[upstream] = ct;
-            _cacheBytes += bytes.length;
+            _putMemory(upstream, bytes, ct);
             while (_cacheBytes > _maxCacheBytes && _segCache.isNotEmpty) {
               final oldest = _segCache.keys.first;
               final old = _segCache.remove(oldest)!;
@@ -282,7 +282,7 @@ class LocalHlsProxy {
         try {
           final parts = req.uri.path.split('/');
           final k = parts.length == 4 ? parts[3] : '';
-          final up = (parts.length == 4 && parts[2] == _token && _headers.containsKey(k)) ? utf8.decode(base64Url.decode(k)) : '';
+          final up = (parts.length == 4 && parts[2] == _token && true) ? utf8.decode(base64Url.decode(k)) : '';
           final disk = up.isEmpty ? null : await _diskRead(up);
           if (disk != null && disk.isNotEmpty) {
             _diskHits++;
