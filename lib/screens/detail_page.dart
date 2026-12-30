@@ -38,6 +38,7 @@ class _DetailPageState extends State<DetailPage> {
 
   // 详情页原地播放器（不直接跳全屏）：先原地播，再放大到全屏
   MhVideoController? _inlineCtrl;
+  Set<int> _doneEps = {};
   int _inlineEp = 0;
   int _inlineSeq = 0;
   bool _inlineLoading = false;
@@ -124,6 +125,9 @@ class _DetailPageState extends State<DetailPage> {
       });
       MediaHubApi.instance.isSubbed(widget.source.key, _vid).then((v) {
         if (mounted) setState(() => _subbed = v);
+      });
+      MediaHubApi.instance.doneEps(widget.source.key, _vid, d.title).then((v) {
+        if (mounted && v.isNotEmpty) setState(() => _doneEps = v);
       });
       if (d.related.isEmpty) {
         MediaHubApi.instance.sRelated(widget.source.key, _vid).then((rows) {
@@ -754,9 +758,27 @@ class _DetailPageState extends State<DetailPage> {
                                           borderRadius: BorderRadius.circular(9),
                                           border: Border.all(color: (d.eps[i].ep > 0 ? d.eps[i].ep : i + 1) == (_inlineEp > 0 ? _inlineEp : 1) ? AppColors.brand : AppColors.border),
                                         ),
-                                        child: Text(
-                                          d.eps[i].title.isNotEmpty ? d.eps[i].title : '第 ${i + 1} 集',
-                                          style: TextStyle(fontSize: 11, color: (d.eps[i].ep > 0 ? d.eps[i].ep : i + 1) == (_inlineEp > 0 ? _inlineEp : 1) ? Colors.white : AppColors.text2, fontWeight: FontWeight.w600),
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (_doneEps.contains(d.eps[i].ep > 0 ? d.eps[i].ep : i + 1)) ...[
+                                              ClipRRect(
+                                                borderRadius: BorderRadius.circular(6),
+                                                child: Image.network(
+                                                  MediaHubApi.epThumbUrl(widget.source.key, _vid, d.eps[i].ep > 0 ? d.eps[i].ep : i + 1, d.title),
+                                                  width: 92,
+                                                  height: 52,
+                                                  fit: BoxFit.cover,
+                                                  errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                                                ),
+                                              ),
+                                              const SizedBox(height: 4),
+                                            ],
+                                            Text(
+                                              d.eps[i].title.isNotEmpty ? d.eps[i].title : '第 ${i + 1} 集',
+                                              style: TextStyle(fontSize: 11, color: (d.eps[i].ep > 0 ? d.eps[i].ep : i + 1) == (_inlineEp > 0 ? _inlineEp : 1) ? Colors.white : AppColors.text2, fontWeight: FontWeight.w600),
+                                            ),
+                                          ],
                                         ),
                                       ),
                                     ),

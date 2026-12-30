@@ -28,6 +28,7 @@ class _AggListPageState extends State<AggListPage> {
   bool _failed = false;
   bool _end = false;
   int _page = 1;
+  String? _srcFilter;
   int _seq = 0;
 
   String get _apiKind => {'videos': 'video', 'images': 'image', 'posts': 'post'}[widget.kind] ?? 'video';
@@ -126,6 +127,9 @@ class _AggListPageState extends State<AggListPage> {
   @override
   Widget build(BuildContext context) {
     final isImage = widget.kind == 'images';
+    final srcs = <String>[];
+    for (final it in _items) { if (it.src.isNotEmpty && !srcs.contains(it.src)) srcs.add(it.src); }
+    final shown = _srcFilter == null ? _items : _items.where((it) => it.src == _srcFilter).toList();
     return Scaffold(
       backgroundColor: AppColors.bg,
       body: SafeArea(
@@ -163,6 +167,30 @@ class _AggListPageState extends State<AggListPage> {
                 ],
               ),
             ),
+            if (srcs.isNotEmpty)
+              SizedBox(
+                height: 38,
+                child: ListView.separated(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  scrollDirection: Axis.horizontal,
+                  itemCount: srcs.length + 1,
+                  separatorBuilder: (_, __) => const SizedBox(width: 6),
+                  itemBuilder: (_, i) {
+                    final key = i == 0 ? null : srcs[i - 1];
+                    final on = key == _srcFilter;
+                    final name = key == null ? '全部来源' : (findSource(key)?.name ?? key);
+                    return ChoiceChip(
+                      label: Text(name, style: TextStyle(fontSize: 11, color: on ? Colors.white : AppColors.text2)),
+                      selected: on,
+                      selectedColor: AppColors.brand,
+                      backgroundColor: Colors.white,
+                      side: BorderSide(color: on ? AppColors.brand : AppColors.border),
+                      showCheckmark: false,
+                      onSelected: (_) => setState(() => _srcFilter = key),
+                    );
+                  },
+                ),
+              ),
             Expanded(
               child: _loading && _items.isEmpty
                   ? const Center(child: CupertinoActivityIndicator(radius: 14))
@@ -190,7 +218,7 @@ class _AggListPageState extends State<AggListPage> {
                                 controller: _scroll,
                                 physics: const AlwaysScrollableScrollPhysics(),
                                 padding: const EdgeInsets.fromLTRB(14, 12, 14, 32),
-                                itemCount: _items.length + (_loadingMore ? 1 : 0),
+                                itemCount: shown.length + (_loadingMore ? 1 : 0),
                                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                                   crossAxisCount: 2,
                                   mainAxisSpacing: 14,
@@ -198,10 +226,10 @@ class _AggListPageState extends State<AggListPage> {
                                   childAspectRatio: isImage ? (3 / 4) / 1.42 : (16 / 9) / 1.68,
                                 ),
                                 itemBuilder: (_, i) {
-                                  if (i >= _items.length) {
+                                  if (i >= shown.length) {
                                     return const Center(child: CupertinoActivityIndicator(radius: 12));
                                   }
-                                  final it = _items[i];
+                                  final it = shown[i];
                                   return MediaCard(item: it, src: it.src, videoRatio: !isImage, onTap: () => _open(it));
                                 },
                               ),

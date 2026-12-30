@@ -174,6 +174,20 @@ class MediaHubApi {
     return ListResult(items, hasMore);
   }
 
+  Future<Set<int>> doneEps(String src, String vid, String title) async {
+    try {
+      final d = await _getJson('/api/s/done_eps?src=${Uri.encodeQueryComponent(src)}&vid=${Uri.encodeQueryComponent(vid)}&title=${Uri.encodeQueryComponent(title)}', timeout: const Duration(seconds: 12));
+      if (d is Map && d['eps'] is List) {
+        return (d['eps'] as List).map((x) => int.tryParse('$x') ?? 0).where((x) => x > 0).toSet();
+      }
+    } catch (_) {}
+    return <int>{};
+  }
+
+  static String epThumbUrl(String src, String vid, int ep, String title) {
+    return '$_base/api/s/epthumb?src=${Uri.encodeQueryComponent(src)}&vid=${Uri.encodeQueryComponent(vid)}&ep=$ep&title=${Uri.encodeQueryComponent(title)}';
+  }
+
   Future<MediaDetail> detail(String src, String id) async {
     final data = await _getJson(
       '/api/s/detail?src=${Uri.encodeQueryComponent(src)}&id=${Uri.encodeQueryComponent(id)}',
