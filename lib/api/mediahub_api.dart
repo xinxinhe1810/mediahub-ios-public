@@ -312,9 +312,23 @@ String? subtitleTextAt(List<SubtitleCue> cues, double seconds) {
 }
 
 extension MediaHubGlobalApi on MediaHubApi {
-  Future<ListResult> aggList(String kind, {int page = 1, int size = 24}) async {
+  Future<List<Map<String, dynamic>>> aggFilters(String kind) async {
+    try {
+      final d = await _getJson('/api/agg/filters?kind=${Uri.encodeQueryComponent(kind)}', timeout: const Duration(seconds: 12));
+      if (d is Map && d['sources'] is List) {
+        return (d['sources'] as List).whereType<Map>().map((e) => e.cast<String, dynamic>()).toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  Future<ListResult> aggList(String kind, {int page = 1, int size = 24, List<String>? filters}) async {
+    var path = '/api/agg/list?kind=${Uri.encodeQueryComponent(kind)}&page=$page&size=$size';
+    if (filters != null) {
+      for (final f in filters) { path += '&f=${Uri.encodeQueryComponent(f)}'; }
+    }
     final data = await MediaHubApi.instance._getJson(
-      '/api/agg/list?kind=${Uri.encodeQueryComponent(kind)}&page=$page&size=$size',
+      path,
       timeout: const Duration(seconds: 40),
     );
     final raw = (data is Map && data['items'] is List) ? data['items'] as List : const [];

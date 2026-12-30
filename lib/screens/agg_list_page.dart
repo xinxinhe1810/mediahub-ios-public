@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/mediahub_api.dart';
 import '../data/sources.dart';
@@ -29,6 +30,9 @@ class _AggListPageState extends State<AggListPage> {
   bool _end = false;
   int _page = 1;
   String? _srcFilter;
+  List<Map<String, dynamic>> _catalog = const [];
+  List<String> _filters = [];
+  bool _filtersReady = false;
   int _seq = 0;
 
   String get _apiKind => {'videos': 'video', 'images': 'image', 'posts': 'post'}[widget.kind] ?? 'video';
@@ -40,11 +44,94 @@ class _AggListPageState extends State<AggListPage> {
       }[widget.kind] ??
       '';
 
+  String get _filterPrefKey => 'mh_agg_filter_${widget.kind}';
+
   @override
   void initState() {
     super.initState();
     _scroll.addListener(_onScroll);
+    _initFilters();
+  }
+
+  Future<void> _initFilters() async {
+    final cat = await MediaHubApi.instance.aggFilters(_apiKind);
+    var saved = <String>[];
+    try {
+      final sp = await SharedPreferences.getInstance();
+      saved = sp.getStringList(_filterPrefKey) ?? <String>[];
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() { _catalog = cat; _filters = saved; _filtersReady = true; });
     _load(reset: true);
+  }
+
+  Future<void> _openFilters() async {
+    var temp = List<String>.from(_filters);
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setSheet) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  const Text('按来源分类筛选', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                  const Spacer(),
+                  TextButton(onPressed: () { setSheet(() => temp.clear()); }, child: const Text('清空')),
+                  TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('收起')),
+                ]),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final s in _catalog) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8, bottom: 4),
+                          child: Text('${s['name'] ?? s['src']}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                        ),
+                        for (final t in ((s['tabs'] is List) ? s['tabs'] as List : const []))
+                          if (t is Map)
+                            CheckboxListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              value: temp.contains('${s['src']}:${t['key']}'),
+                              title: Text('${t['label'] ?? t['key']}', style: const TextStyle(fontSize: 12)),
+                              onChanged: (v) {
+                                final k = '${s['src']}:${t['key']}';
+                                setSheet(() { if (v == true) { if (!temp.contains(k)) temp.add(k); } else { temp.remove(k); } });
+                              },
+                            ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(backgroundColor: AppColors.brand),
+                    onPressed: () async {
+                      Navigator.pop(ctx);
+                      setState(() => _filters = temp);
+                      try {
+                        final sp = await SharedPreferences.getInstance();
+                        if (temp.isEmpty) { await sp.remove(_filterPrefKey); } else { await sp.setStringList(_filterPrefKey, temp); }
+                      } catch (_) {}
+                      _load(reset: true);
+                    },
+                    child: const Text('应用筛选'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      }),
+    );
   }
 
   @override
@@ -80,7 +167,7 @@ class _AggListPageState extends State<AggListPage> {
       setState(() => _loadingMore = true);
     }
     try {
-      final r = await MediaHubApi.instance.aggList(_apiKind, page: _page, size: 24);
+      final r = await MediaHubApi.instance.aggList(_apiKind, page: _page, size: 24, filters: _filters.isEmpty ? null : _filters);
       if (!mounted || seq != _seq) return;
       final seen = _items.map((e) => '${e.src}/${e.id}').toSet();
       final add = <MediaItem>[];
@@ -191,6 +278,23 @@ class _AggListPageState extends State<AggListPage> {
                   },
                 ),
               ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
+              child: Row(children: [
+                ActionChip(
+                  backgroundColor: Colors.white,
+                  side: const BorderSide(color: AppColors.border),
+                  label: Text(_filters.isEmpty ? '筛选' : '筛选（${_filters.length}）', style: const TextStyle(fontSize: 11, color: AppColors.text2)),
+                  onPressed: _openFilters,
+                ),
+                if (_filters.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  TextButton(onPressed: () async { setState(() => _filters = []); try { final sp = await SharedPreferences.getInstance(); await sp.remove(_filterPrefKey); } catch (_) {} _load(reset: true); }, child: const Text('清空', style: TextStyle(fontSize: 11))),
+                ],
+              ]),
+            ),
+            if (!_filtersReady)
+              const Padding(padding: EdgeInsets.all(8), child: LinearProgressIndicator(minHeight: 2)),
             Expanded(
               child: _loading && _items.isEmpty
                   ? const Center(child: CupertinoActivityIndicator(radius: 14))
