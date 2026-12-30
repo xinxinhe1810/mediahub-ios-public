@@ -9,7 +9,8 @@ import '../widgets/media_card.dart';
 import 'detail_page.dart';
 
 class SearchPage extends StatefulWidget {
-  const SearchPage({super.key});
+  final String initialSrc;
+  const SearchPage({super.key, this.initialSrc = ''});
 
   @override
   State<SearchPage> createState() => _SearchPageState();
@@ -18,7 +19,7 @@ class SearchPage extends StatefulWidget {
 class _SearchPageState extends State<SearchPage> {
   final _query = TextEditingController();
   List<Map<String, dynamic>> _sources = const [];
-  String _src = 'hg';
+  late String _src;
   List<MediaItem> _items = const [];
   bool _loading = false;
   String _err = '';
@@ -27,6 +28,7 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void initState() {
     super.initState();
+    _src = widget.initialSrc.isEmpty ? 'all' : widget.initialSrc;
     _loadSources();
   }
 
@@ -35,7 +37,7 @@ class _SearchPageState extends State<SearchPage> {
     if (!mounted) return;
     setState(() {
       _sources = s;
-      if (_sources.isNotEmpty && !_sources.any((x) => '${x['key']}' == _src)) {
+      if (_src != 'all' && _sources.isNotEmpty && !_sources.any((x) => '${x['key']}' == _src)) {
         _src = '${_sources.first['key']}';
       }
     });
@@ -51,7 +53,24 @@ class _SearchPageState extends State<SearchPage> {
       _items = const [];
     });
     try {
-      final rows = await MediaHubApi.instance.search(_src, q);
+      List<MediaItem> rows;
+      if (_src == 'all') {
+        final keys = _sources.map((x) => '${x['key']}').where((k) => k.isNotEmpty).toList();
+        final lists = await Future.wait(keys.map((k) async {
+          try { return await MediaHubApi.instance.search(k, q); } catch (_) { return <MediaItem>[]; }
+        }));
+        final seen = <String>{}; rows = [];
+        for (var li = 0; li < lists.length; li++) {
+          final k = keys[li];
+          for (final raw in lists[li]) {
+            final it = raw.src.isEmpty ? raw.withSrc(k) : raw;
+            final id = '${it.src}:${it.id}';
+            if (seen.add(id)) rows.add(it);
+          }
+        }
+      } else {
+        rows = await MediaHubApi.instance.search(_src, q);
+      }
       if (!mounted || seq != _seq) return;
       setState(() {
         _items = rows;
@@ -137,14 +156,13 @@ class _SearchPageState extends State<SearchPage> {
               child: ListView.separated(
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 scrollDirection: Axis.horizontal,
-                itemCount: _sources.length,
+                itemCount: _sources.length + 1,
                 separatorBuilder: (_, __) => const SizedBox(width: 6),
                 itemBuilder: (_, i) {
-                  final s = _sources[i];
-                  final key = '${s['key']}';
+                  final key = i == 0 ? 'all' : '${_sources[i - 1]['key']}';
                   final on = key == _src;
                   return ChoiceChip(
-                    label: Text('${s['name'] ?? key}', style: TextStyle(fontSize: 11, color: on ? Colors.white : AppColors.text2)),
+                    label: Text(i == 0 ? '全站' : '${_sources[i - 1]['name'] ?? key}', style: TextStyle(fontSize: 11, color: on ? Colors.white : AppColors.text2)),
                     selected: on,
                     selectedColor: AppColors.brand,
                     backgroundColor: Colors.white,

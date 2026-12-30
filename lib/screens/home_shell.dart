@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/mediahub_api.dart';
 import '../data/sources.dart';
@@ -23,12 +24,31 @@ class _HomeShellState extends State<HomeShell> {
   int _tab = 0;
   List<SourceDef> _all = const [];
   List<String> _groups = const [];
-  final List<String> _recent = ['av321', 'chengguo', '98t', 'dy'];
+  List<String> _recent = [];
 
   @override
   void initState() {
     super.initState();
+    _loadRecent();
     _loadRemoteCatalog();
+  }
+
+  Future<void> _loadRecent() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      final r = sp.getStringList('mh_recent_sources') ?? const [];
+      if (r.isNotEmpty && mounted) setState(() => _recent = r.take(4).toList());
+    } catch (_) {}
+  }
+
+  Future<void> _remember(String key) async {
+    _recent.remove(key);
+    _recent.insert(0, key);
+    if (_recent.length > 4) _recent.removeLast();
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setStringList('mh_recent_sources', _recent);
+    } catch (_) {}
   }
 
   Future<void> _loadRemoteCatalog() async {
@@ -75,9 +95,7 @@ class _HomeShellState extends State<HomeShell> {
     if (key == null || key.isEmpty || !mounted) return;
     final next = _all.where((s) => s.key == key).firstOrNull;
     if (next == null) return;
-    _recent.remove(key);
-    _recent.insert(0, key);
-    if (_recent.length > 4) _recent.removeLast();
+    await _remember(key);
     if (next.key == 'gal') {
       Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const GalleryPage()));
       return;
@@ -176,6 +194,10 @@ class _SourceHostPageState extends State<_SourceHostPage> {
       _recent.insert(0, key);
       if (_recent.length > 4) _recent.removeLast();
     });
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setStringList('mh_recent_sources', _recent);
+    } catch (_) {}
   }
 
   @override

@@ -15,6 +15,8 @@ import 'dy_feed_page.dart';
 import 'profile_page.dart';
 import 'search_page.dart';
 import 'tags_pages.dart';
+import 'favorites_page.dart';
+import 'more_pages.dart';
 
 class SourceWorkspace extends StatefulWidget {
   final SourceDef source;
@@ -213,7 +215,7 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
           const SizedBox(width: 6),
           const PrivacyEyeButton(),
           const SizedBox(width: 6),
-          _roundButton(Icons.more_horiz_rounded, () => _showSnack('更多操作')),
+          
         ],
       ),
     );
@@ -435,7 +437,7 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
                     ],
                   ),
                   const SizedBox(height: 6),
-                  Text(it.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, height: 1.4)),
+                  PrivacyBlur(sigma: 8, child: Text(it.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, height: 1.4))),
                   const SizedBox(height: 7),
                   Text(
                     [if (it.author.isNotEmpty) it.author, if (it.score.isNotEmpty) '热度 ${it.score}', if (it.corner.isNotEmpty) it.corner].join(' · '),
@@ -453,12 +455,12 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
                 child: SizedBox(
                   width: 132,
                   height: 88,
-                  child: RouteImage(
+                  child: PrivacyBlur(child: RouteImage(
                     src: widget.source.key,
                     url: img,
                     fit: BoxFit.cover,
                     errorWidget: Container(width: 94, height: 60, color: AppColors.surface2),
-                  ),
+                  )),
                 ),
               ),
             ],
@@ -469,6 +471,7 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
   }
 
   Widget _bottomActions(SourceDef s) {
+    final acts = s.actions.where((a) => a != '筛选').toList();
     final icons = [Icons.tune_rounded, Icons.favorite_border_rounded, Icons.person_outline_rounded];
     return SafeArea(
       top: false,
@@ -485,10 +488,10 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceAround,
           children: [
-            for (var i = 0; i < s.actions.length && i < 3; i++)
+            for (var i = 0; i < acts.length && i < 3; i++)
               InkWell(
                 borderRadius: BorderRadius.circular(14),
-                onTap: () => _onAction(i < 3 ? s.actions[i] : ''),
+                onTap: () => _onAction(i < 3 ? acts[i] : ''),
                 child: SizedBox(
                   width: 76,
                   child: Column(
@@ -505,7 +508,7 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        i < 3 ? s.actions[i] : '',
+                        i < 3 ? acts[i] : '',
                         style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: i == 0 ? AppColors.brand : AppColors.text2),
                       ),
                     ],
@@ -523,7 +526,18 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
       Navigator.of(context).push(CupertinoPageRoute(builder: (_) => ProfilePage(onServerChanged: () { if (mounted) _load(reset: true); })));
       return;
     }
-    _showSnack('$a：保留现有能力，下一步接入');
+    if (a == '收藏') {
+      Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const FavoritesPage()));
+      return;
+    }
+    if (a == '追更') {
+      Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const SubsPage()));
+      return;
+    }
+    if (a == '下载') {
+      _showSnack('该源下载请在详情页操作');
+      return;
+    }
   }
 
   void _showSnack(String msg) {

@@ -231,7 +231,7 @@ class _MePageState extends State<MePage> {
                                         ),
                                       ),
                                       const SizedBox(height: 7),
-                                      Text(it.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, height: 1.35)),
+                                      PrivacyBlur(sigma: 8, child: Text(it.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, height: 1.35))),
                                     ],
                                   ),
                                 );

@@ -4,6 +4,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../player/mh_video.dart';
+import '../services/playback_resume.dart';
 
 import '../api/mediahub_api.dart';
 import '../theme/tokens.dart';
@@ -16,6 +17,8 @@ class PlayerPage extends StatefulWidget {
   final String id;
   final Map<String, String> headers;
   final String route;
+  final Duration initialPosition;
+  final int initialEp;
   const PlayerPage({
     super.key,
     required this.url,
@@ -25,6 +28,8 @@ class PlayerPage extends StatefulWidget {
     this.id = '',
     this.headers = const {},
     this.route = 'proxy',
+    this.initialPosition = Duration.zero,
+    this.initialEp = 1,
   });
 
   @override
@@ -42,6 +47,8 @@ class _PlayerPageState extends State<PlayerPage> {
   List<SubtitleCue> _cues = const [];
   String? _cueText;
   bool _subtitlesOn = true;
+  bool _muted = true;
+  double _speed = 1.0;
   String _route = 'proxy';
   bool _seeking = false;
   double _seekValue = 0;
@@ -67,6 +74,9 @@ class _PlayerPageState extends State<PlayerPage> {
     try {
       await c.initialize();
       if (!mounted) return;
+      if (widget.initialPosition.inSeconds > 2 && c.value.duration.inSeconds > widget.initialPosition.inSeconds + 2) {
+        await c.seekTo(widget.initialPosition);
+      }
       await c.play();
       if (!mounted) return;
       setState(() {
@@ -81,7 +91,7 @@ class _PlayerPageState extends State<PlayerPage> {
       if (_route != 'proxy' && widget.src.isNotEmpty && widget.id.isNotEmpty) {
         try { c.removeListener(_onTick); await c.dispose(); } catch (_) {}
         if (!mounted) return;
-        final fallback = MediaHubApi.playUrl(widget.src, widget.id);
+        final fallback = MediaHubApi.playUrl(widget.src, widget.id, ep: widget.initialEp);
         _route = 'proxy';
         final n = MhVideoController.networkUrl(Uri.parse(fallback));
         _controller = n;
@@ -102,7 +112,11 @@ class _PlayerPageState extends State<PlayerPage> {
   void _onTick() {
     if (!mounted) return;
     final p = _controller.value.isPlaying;
-    final t = _controller.value.position.inMilliseconds / 1000.0;
+    final pos = _controller.value.position;
+    final t = pos.inMilliseconds / 1000.0;
+    if (widget.src.isNotEmpty && widget.id.isNotEmpty && pos.inSeconds > 0) {
+      PlaybackResume.save(widget.src, widget.id, pos);
+    }
     final nextCue = _subtitlesOn ? subtitleTextAt(_cues, t) : null;
     if (p != _playing || nextCue != _cueText) {
       setState(() {
@@ -207,7 +221,6 @@ class _PlayerPageState extends State<PlayerPage> {
                       const SizedBox(width: 6),
                       _overlayTag('线路 1', const Color(0x99000000)),
                       const SizedBox(width: 6),
-                      _glassIcon(Icons.more_horiz_rounded, () {}),
                     ],
                   ),
                 ),
@@ -309,18 +322,38 @@ class _PlayerPageState extends State<PlayerPage> {
                               icon: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: Colors.white, size: 28),
                             ),
                             IconButton(
-                              onPressed: () {
-                                setState(() {
-                                  _subtitlesOn = !_subtitlesOn;
-                                  _cueText = _subtitlesOn
-                                      ? subtitleTextAt(_cues, _controller.value.position.inMilliseconds / 1000.0)
-                                      : null;
-                                });
+                              onPressed: () async {
+                                setState(() => _muted = !_muted);
+                                await _controller.setMuted(_muted);
                                 _scheduleHide();
                               },
-                              icon: Icon(Icons.closed_caption_rounded,
-                                  color: _subtitlesOn ? Colors.white : Colors.white38, size: 22),
+                              icon: Icon(_muted ? Icons.volume_off_rounded : Icons.volume_up_rounded, color: Colors.white, size: 22),
                             ),
+                            TextButton(
+                              onPressed: () async {
+                                const speeds = [1.0, 1.25, 1.5, 2.0];
+                                final idx = speeds.indexOf(_speed);
+                                final next = speeds[(idx + 1) % speeds.length];
+                                setState(() => _speed = next);
+                                await _controller.setPlaybackSpeed(next);
+                                _scheduleHide();
+                              },
+                              child: Text('${_speed}x', style: const TextStyle(color: Colors.white, fontSize: 12)),
+                            ),
+                            if (widget.src == 'av')
+                              IconButton(
+                                onPressed: () {
+                                  setState(() {
+                                    _subtitlesOn = !_subtitlesOn;
+                                    _cueText = _subtitlesOn
+                                        ? subtitleTextAt(_cues, _controller.value.position.inMilliseconds / 1000.0)
+                                        : null;
+                                  });
+                                  _scheduleHide();
+                                },
+                                icon: Icon(Icons.closed_caption_rounded,
+                                    color: _subtitlesOn ? Colors.white : Colors.white38, size: 22),
+                              ),
                             const Spacer(),
                             Text(_fmt(v.duration), style: const TextStyle(color: Colors.white70, fontSize: 10)),
                           ],

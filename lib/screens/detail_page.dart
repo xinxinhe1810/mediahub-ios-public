@@ -149,6 +149,7 @@ class _DetailPageState extends State<DetailPage> {
   Future<void> _play({int ep = 1}) async {
     final d = _detail;
     if (d == null) return;
+    _inlineEp = ep;
     if (!d.playable) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('这条内容暂不可播放'), behavior: SnackBarBehavior.floating),
@@ -280,6 +281,7 @@ class _DetailPageState extends State<DetailPage> {
     final d = _detail;
     if (d == null || _inlineEp == 0) return;
     final wasPlaying = _inlineCtrl?.value.isPlaying ?? false;
+    final startPos = _inlineCtrl?.value.position ?? Duration.zero;
     await _inlineCtrl?.pause();
     if (!mounted) return;
     await Navigator.of(context).push(fadeScaleRoute(PlayerPage(
@@ -290,7 +292,18 @@ class _DetailPageState extends State<DetailPage> {
         id: _vid,
         headers: _inlineHeaders,
         route: _inlineRoute,
+        initialPosition: startPos,
+        initialEp: _inlineEp > 0 ? _inlineEp : 1,
       )));
+    if (mounted) {
+      try {
+        final sec = await PlaybackResume.load(widget.source.key, _vid);
+        final c = _inlineCtrl;
+        if (c != null && c.value.isInitialized && sec > 3 && c.value.duration.inSeconds > sec + 2) {
+          await c.seekTo(Duration(seconds: sec));
+        }
+      } catch (_) {}
+    }
     if (mounted && wasPlaying) {
       await _inlineCtrl?.play();
     }
@@ -350,14 +363,6 @@ class _DetailPageState extends State<DetailPage> {
                     ),
                   ),
                   const PrivacyEyeButton(),
-                  IconButton(
-                    onPressed: () {},
-                    icon: const Icon(Icons.ios_share_rounded, size: 19, color: AppColors.text2),
-                  ),
-                  IconButton(
-                    onPressed: () {},
-                    icon: const Icon(Icons.more_horiz_rounded, size: 21, color: AppColors.text2),
-                  ),
                 ],
               ),
             ),
@@ -410,7 +415,7 @@ class _DetailPageState extends State<DetailPage> {
                                         Center(
                                           child: AspectRatio(
                                             aspectRatio: _inlineCtrl!.value.aspectRatio > 0 ? _inlineCtrl!.value.aspectRatio : 16 / 9,
-                                            child: _inlineCtrl!.buildVideo(),
+                                            child: PrivacyBlur(sigma: 18, child: _inlineCtrl!.buildVideo()),
                                           ),
                                         ),
                                       if (_inlineLoading)
@@ -531,7 +536,7 @@ class _DetailPageState extends State<DetailPage> {
                               ),
                             ),
                             const SizedBox(height: 14),
-                            Text(d.title, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700, height: 1.35)),
+                            PrivacyBlur(child: Text(d.title, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700, height: 1.35))),
                             if (d.author.isNotEmpty) ...[
                               const SizedBox(height: 7),
                               Row(
@@ -598,14 +603,24 @@ class _DetailPageState extends State<DetailPage> {
                               children: [
                                 Expanded(
                                   child: FilledButton.icon(
-                                    onPressed: () => _play(),
+                                    onPressed: () async {
+                                      final c = _inlineCtrl;
+                                      if (c != null && c.value.isInitialized) {
+                                        if (c.value.isPlaying) { await c.pause(); } else { await c.play(); }
+                                      } else {
+                                        await _play(ep: _inlineEp > 0 ? _inlineEp : 1);
+                                      }
+                                    },
                                     style: FilledButton.styleFrom(
                                       backgroundColor: AppColors.brand,
                                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                                       minimumSize: const Size(0, 44),
                                     ),
-                                    icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                                    label: const Text('立即播放', style: TextStyle(fontWeight: FontWeight.w600)),
+                                    icon: Icon(_inlinePlaying ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 18),
+                                    label: Text(
+                                      _inlineCtrl?.value.isInitialized == true ? (_inlinePlaying ? '暂停' : '继续播放') : '立即播放',
+                                      style: const TextStyle(fontWeight: FontWeight.w600),
+                                    ),
                                   ),
                                 ),
                               ],
@@ -712,7 +727,7 @@ class _DetailPageState extends State<DetailPage> {
                             if (d.desc.isNotEmpty) ...[
                               const Text('简介', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
                               const SizedBox(height: 6),
-                              Text(d.desc, style: const TextStyle(fontSize: 12, color: AppColors.text2, height: 1.65)),
+                              PrivacyBlur(sigma: 8, child: Text(d.desc, style: const TextStyle(fontSize: 12, color: AppColors.text2, height: 1.65))),
                               const SizedBox(height: 16),
                             ],
                             if (d.eps.isNotEmpty) ...[
@@ -728,20 +743,20 @@ class _DetailPageState extends State<DetailPage> {
                                 spacing: 8,
                                 runSpacing: 8,
                                 children: [
-                                  for (var i = 0; i < d.eps.length && i < 40; i++)
+                                  for (var i = 0; i < d.eps.length; i++)
                                     InkWell(
                                       borderRadius: BorderRadius.circular(9),
                                       onTap: () => _play(ep: d.eps[i].ep > 0 ? d.eps[i].ep : i + 1),
                                       child: Container(
                                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                         decoration: BoxDecoration(
-                                          color: i == 0 ? AppColors.brand : Colors.white,
+                                          color: (d.eps[i].ep > 0 ? d.eps[i].ep : i + 1) == (_inlineEp > 0 ? _inlineEp : 1) ? AppColors.brand : Colors.white,
                                           borderRadius: BorderRadius.circular(9),
-                                          border: Border.all(color: i == 0 ? AppColors.brand : AppColors.border),
+                                          border: Border.all(color: (d.eps[i].ep > 0 ? d.eps[i].ep : i + 1) == (_inlineEp > 0 ? _inlineEp : 1) ? AppColors.brand : AppColors.border),
                                         ),
                                         child: Text(
                                           d.eps[i].title.isNotEmpty ? d.eps[i].title : '第 ${i + 1} 集',
-                                          style: TextStyle(fontSize: 11, color: i == 0 ? Colors.white : AppColors.text2, fontWeight: FontWeight.w600),
+                                          style: TextStyle(fontSize: 11, color: (d.eps[i].ep > 0 ? d.eps[i].ep : i + 1) == (_inlineEp > 0 ? _inlineEp : 1) ? Colors.white : AppColors.text2, fontWeight: FontWeight.w600),
                                         ),
                                       ),
                                     ),

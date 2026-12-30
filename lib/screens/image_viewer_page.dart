@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
+import '../widgets/privacy_eye.dart';
 import '../api/mediahub_api.dart';
 
 class ImageViewerPage extends StatefulWidget {
@@ -29,6 +30,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
   Timer? _hideTimer;
   double _dragDown = 0;
   final Set<int> _origRequested = {};
+  final Map<int, int> _origAttempt = {};
 
   @override
   void initState() {
@@ -52,9 +54,14 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     });
   }
 
-  void _loadOriginal() {
-    if (_origRequested.contains(_index)) return;
-    setState(() => _origRequested.add(_index));
+  void _loadOriginal({bool force = false}) {
+    if (_origRequested.contains(_index) && !force) return;
+    setState(() {
+      if (force) {
+        _origAttempt[_index] = (_origAttempt[_index] ?? 0) + 1;
+      }
+      _origRequested.add(_index);
+    });
   }
 
   void _toggleUi() {
@@ -135,9 +142,8 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      _glassTextButton('原图', _loadOriginal),
+                      _glassTextButton('原图', () => _loadOriginal(force: true)),
                       const SizedBox(width: 6),
-                      _glassButton(Icons.more_horiz_rounded, () {}),
                     ],
                   ),
                 ),
@@ -185,8 +191,11 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
         if ((next - _zoom).abs() > .01) {
           setState(() => _zoom = next);
         }
+        if (next > 1.25 && !_origRequested.contains(idx)) {
+          _loadOriginal();
+        }
       },
-      child: Center(child: _ProgressiveImage(raw: raw, loadOriginal: _origRequested.contains(idx))),
+      child: Center(child: PrivacyBlur(sigma: 22, child: _ProgressiveImage(key: ValueKey('img-${idx}-${_origAttempt[idx] ?? 0}'), raw: raw, loadOriginal: _origRequested.contains(idx)))),
     );
   }
 
@@ -223,7 +232,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
 class _ProgressiveImage extends StatefulWidget {
   final String raw;
   final bool loadOriginal;
-  const _ProgressiveImage({required this.raw, this.loadOriginal = false});
+  const _ProgressiveImage({super.key, required this.raw, this.loadOriginal = false});
 
   @override
   State<_ProgressiveImage> createState() => _ProgressiveImageState();

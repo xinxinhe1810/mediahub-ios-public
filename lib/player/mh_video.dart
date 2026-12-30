@@ -34,6 +34,8 @@ class MhVideoController {
   vp.VideoPlayerController? _fallback;
   bool _disposed = false;
   bool _usingFallback = false;
+  bool _muted = true;
+  bool get muted => _muted;
 
   MhVideoController._(this.url, this.headers, this.fallbackUrl);
 
@@ -81,6 +83,7 @@ class MhVideoController {
   Future<void> _initMediaKit() async {
     final player = Player();
     _player = player;
+    await player.setVolume(_muted ? 0 : 100);
     final vc = VideoController(player);
     _vc = vc;
     final ready = Completer<void>();
@@ -151,6 +154,7 @@ class MhVideoController {
     });
     try {
       await c.initialize().timeout(const Duration(seconds: 12));
+    await c.setVolume(_muted ? 0 : 1);
     } catch (e) {
       try { await c.dispose(); } catch (_) {}
       if (identical(_fallback, c)) _fallback = null;
@@ -183,6 +187,12 @@ class MhVideoController {
     } else {
       await _player?.setPlaylistMode(loop ? PlaylistMode.loop : PlaylistMode.none);
     }
+  }
+
+  Future<void> setMuted(bool m) async {
+    _muted = m;
+    if (_player != null) await _player!.setVolume(m ? 0 : 100);
+    if (_fallback != null) await _fallback!.setVolume(m ? 0 : 1);
   }
 
   Future<void> setPlaybackSpeed(double speed) async {

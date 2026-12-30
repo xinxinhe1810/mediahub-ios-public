@@ -352,9 +352,7 @@ extension MediaHubGlobalApi on MediaHubApi {
   Future<List<MediaItem>> search(String src, String q) async {
     final path = src == 'av'
         ? '/api/av/list?kind=all&page=1&q=${Uri.encodeQueryComponent(q)}'
-        : src == 'tx'
-            ? '/api/tx/search?q=${Uri.encodeQueryComponent(q)}&page=1'
-            : '/api/s/search?src=${Uri.encodeQueryComponent(src)}&q=${Uri.encodeQueryComponent(q)}&page=1';
+        : '/api/s/search?src=${Uri.encodeQueryComponent(src)}&q=${Uri.encodeQueryComponent(q)}&page=1';
     final data = await MediaHubApi.instance._getJson(path, timeout: const Duration(seconds: 40));
     final raw = data is List ? data : (data is Map && data['items'] is List ? data['items'] as List : const []);
     return raw

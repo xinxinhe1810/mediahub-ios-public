@@ -136,6 +136,7 @@ class TagItemsPage extends StatefulWidget {
 class _TagItemsPageState extends State<TagItemsPage> {
   List<MediaItem> _items = const [];
   bool _loading = true;
+  String _error = '';
 
   @override
   void initState() {
@@ -144,13 +145,21 @@ class _TagItemsPageState extends State<TagItemsPage> {
   }
 
   Future<void> _load() async {
-    final rows = await MediaHubApi.instance.tagItems(tags: widget.tags, src: widget.src, excludeId: widget.excludeId);
-    if (mounted) setState(() { _items = rows; _loading = false; });
+    try {
+      final rows = await MediaHubApi.instance.tagItems(tags: widget.tags, src: widget.src, excludeId: widget.excludeId);
+      if (mounted) setState(() { _items = rows; _loading = false; _error = ''; });
+    } catch (e) {
+      if (mounted) setState(() { _loading = false; _error = '加载失败，点击重试'; });
+    }
   }
 
   void _open(MediaItem it) {
-    final src = findSource(it.src);
-    if (src == null) return;
+    final src = findSource(it.src) ?? SourceDef(
+      key: it.src.isNotEmpty ? it.src : (widget.src ?? ''),
+      name: it.src.isNotEmpty ? it.src : (widget.src ?? ''),
+      group: '其他', desc: '', layout: 'poster', ratio: 'video', actions: const [],
+      tabs: const [TabDef('new', '最新')],
+    );
     Navigator.of(context).push(CupertinoPageRoute(builder: (_) => DetailPage(source: src, item: it)));
   }
 
@@ -166,6 +175,8 @@ class _TagItemsPageState extends State<TagItemsPage> {
       ),
       body: _loading
           ? const Center(child: CupertinoActivityIndicator())
+          : _error.isNotEmpty
+              ? Center(child: TextButton(onPressed: () { setState(() { _loading = true; _error = ''; }); _load(); }, child: Text(_error, style: const TextStyle(color: AppColors.text3, fontSize: 12))))
           : _items.isEmpty
               ? const Center(child: Text('该标签下暂时没有更多内容', style: TextStyle(color: AppColors.text3, fontSize: 12)))
               : GridView.builder(

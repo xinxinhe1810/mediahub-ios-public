@@ -33,6 +33,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
   final Map<int, MhVideoController> _controllers = {};
   final Set<int> _loading = {};
   final Set<int> _liked = {};
+  bool _muted = true;
   final Map<int, String> _routeTag = {};
   final Map<int, String?> _notice = {};
   final Map<int, _Prepared> _prepared = {};
@@ -273,6 +274,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
         var route = info.route;
         try {
           await created.initialize();
+          await created.setMuted(_muted);
           MediaHubApi.instance.reportRoute(it.src, 'video', route, DateTime.now().difference(t0).inMilliseconds, true);
         } catch (_) {
           MediaHubApi.instance.reportRoute(it.src, 'video', route, DateTime.now().difference(t0).inMilliseconds, false);
@@ -280,9 +282,10 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
           if (mounted) setState(() => _notice[i] = 'CDN 失败，切换代理线路…');
           try { await created.dispose(); } catch (_) {}
           final t1 = DateTime.now();
-          created = MhVideoController.networkUrl(Uri.parse(MediaHubApi.playUrl(it.src, p.vid, ep: p.epNo)));
+          final pinfo = await MediaHubApi.instance.playInfo(it.src, p.vid, ep: p.epNo, forceProxy: true);
+          created = MhVideoController.networkUrl(Uri.parse(pinfo.url), httpHeaders: pinfo.headers);
           await created.initialize();
-          MediaHubApi.instance.reportRoute(it.src, 'video', 'proxy', DateTime.now().difference(t1).inMilliseconds, true);
+          await MediaHubApi.instance.reportRoute(it.src, 'video', 'proxy', DateTime.now().difference(t1).inMilliseconds, true);
           route = 'proxy';
           _preferProxy.add(i);
           if (manual == 'direct') await RoutePrefs.setManualVideo(it.src, 'proxy');
@@ -366,11 +369,13 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
   }
 
   Future<void> _switchRoute(int i) async {
-    final wasProxy = _preferProxy.contains(i);
-    if (wasProxy) {
-      _preferProxy.remove(i);
-    } else {
+    final src = i >= 0 && i < _items.length ? _items[i].src : '';
+    final cur = src.isEmpty ? null : await RoutePrefs.manualVideo(src);
+    final String? next = cur == null ? 'direct' : (cur == 'direct' ? 'proxy' : null);
+    if (next == 'proxy') {
       _preferProxy.add(i);
+    } else {
+      _preferProxy.remove(i);
     }
     _prepared.remove(i);
     _preparedProxy.remove(i);
@@ -378,14 +383,42 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
     _controllerProxy.remove(i);
     try { await old?.dispose(); } catch (_) {}
     if (!mounted) return;
-    final src = i >= 0 && i < _items.length ? _items[i].src : '';
-    await RoutePrefs.setManualVideo(src, wasProxy ? 'direct' : 'proxy');
+    await RoutePrefs.setManualVideo(src, next);
     if (!mounted) return;
     setState(() {
       _routeTag.remove(i);
-      _notice[i] = wasProxy ? '切换到 CDN 线路…' : '切换到代理线路…';
+      _notice[i] = next == null ? '切换到自动线路…' : (next == 'proxy' ? '切换到代理线路…' : '切换到 CDN 线路…');
     });
     await _ensure(i, play: true);
+  }
+
+  Future<void> _toggleMute(int i) async {
+    final next = !_muted;
+    setState(() => _muted = next);
+    final c = _controllers[i];
+    if (c != null) await c.setMuted(next);
+  }
+
+  Future<void> _toggleLike(int i) async {
+    if (i < 0 || i >= _items.length) return;
+    final it = _items[i];
+    final was = _liked.contains(i);
+    setState(() {
+      if (was) { _liked.remove(i); } else { _liked.add(i); }
+    });
+    try {
+      await MediaHubApi.instance.tasteSet(
+        src: it.src,
+        vid: it.id,
+        verdict: was ? '' : 'like',
+        title: it.title,
+        cover: it.cover,
+      );
+    } catch (_) {
+      if (mounted) setState(() {
+        if (was) { _liked.add(i); } else { _liked.remove(i); }
+      });
+    }
   }
 
   void _savePosition(int i) {
@@ -509,12 +542,12 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
                     _ensure(i, play: true);
                   }
                 },
-                onDoubleTap: () => setState(() {
-                  if (!_liked.add(i)) _liked.remove(i);
-                }),
+                onDoubleTap: () => _toggleLike(i),
                 onDetail: () => _openDetail(_items[i]),
                 onRetry: () => _ensure(i, play: true),
                 onSwitchRoute: () => _switchRoute(i),
+                muted: _muted,
+                onToggleMute: () => _toggleMute(i),
                 ),
               ),
             ),
@@ -584,6 +617,8 @@ class _FeedSlide extends StatelessWidget {
   final VoidCallback onDetail;
   final VoidCallback onRetry;
   final VoidCallback onSwitchRoute;
+  final bool muted;
+  final VoidCallback onToggleMute;
 
   const _FeedSlide({
     required this.item,
@@ -599,6 +634,8 @@ class _FeedSlide extends StatelessWidget {
     required this.onDetail,
     required this.onRetry,
     required this.onSwitchRoute,
+    this.muted = true,
+    required this.onToggleMute,
   });
 
   @override
@@ -713,9 +750,11 @@ class _FeedSlide extends StatelessWidget {
             bottom: 118,
             child: Column(
               children: [
+                _sideAction(muted ? Icons.volume_off_rounded : Icons.volume_up_rounded, muted ? '静音' : '有声', Colors.white, onTap: onToggleMute),
+                const SizedBox(height: 16),
                 _sideAction(Icons.favorite_rounded, liked ? '已喜欢' : '喜欢', liked ? AppColors.accent : Colors.white, onTap: onDoubleTap),
                 const SizedBox(height: 16),
-                _sideAction(Icons.swap_horiz_rounded, routeTag == null ? '切线路' : (routeTag == '代理' ? '切 CDN' : '切代理'), Colors.white, onTap: onSwitchRoute),
+                _sideAction(Icons.swap_horiz_rounded, '线路', Colors.white, onTap: onSwitchRoute),
                 const SizedBox(height: 16),
                 _sideAction(Icons.info_outline_rounded, '详情', Colors.white, onTap: onDetail),
               ],

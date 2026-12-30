@@ -229,3 +229,12 @@ class ListResult {
   final bool hasMore;
   const ListResult(this.items, this.hasMore);
 }
+
+
+extension MediaItemSrc on MediaItem {
+  MediaItem withSrc(String newSrc) => MediaItem(
+    id: id, title: title, cover: cover, src: newSrc, type: type, author: author, desc: desc,
+    eps: eps, score: score, caption: caption, duration: duration, downloaded: downloaded,
+    follow: follow, washable: washable, wash: wash, dl: dl, sub: sub, date: date, kind: kind, route: route,
+  );
+}

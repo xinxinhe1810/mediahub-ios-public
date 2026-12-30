@@ -8,6 +8,7 @@ import '../api/mediahub_api.dart';
 import '../models/models.dart';
 import '../theme/tokens.dart';
 import '../widgets/media_card.dart';
+import '../widgets/privacy_eye.dart';
 
 class DyFeedPage extends StatefulWidget {
   final SourceDef source;
@@ -100,6 +101,18 @@ class _DyFeedPageState extends State<DyFeedPage> {
     super.dispose();
   }
 
+  Future<void> _toggleLike(int i) async {
+    if (i < 0 || i >= widget.items.length) return;
+    final it = widget.items[i];
+    final was = _liked.contains(i);
+    setState(() { if (was) { _liked.remove(i); } else { _liked.add(i); } });
+    try {
+      await MediaHubApi.instance.tasteSet(src: it.src, vid: it.id, verdict: was ? '' : 'like', title: it.title, cover: it.cover);
+    } catch (_) {
+      if (mounted) setState(() { if (was) { _liked.add(i); } else { _liked.remove(i); } });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -136,13 +149,16 @@ class _DyFeedPageState extends State<DyFeedPage> {
                   _ensure(i, play: true);
                 }
               },
-              onDoubleTap: () => setState(() {
-                if (!_liked.add(i)) _liked.remove(i);
-              }),
+              onDoubleTap: () => _toggleLike(i),
               onLongPressStart: () => _controllers[i]?.setPlaybackSpeed(2.0),
               onLongPressEnd: () => _controllers[i]?.setPlaybackSpeed(1.0),
               onRetry: () => _ensure(i, play: true),
             ),
+          ),
+          Positioned(
+            right: 8,
+            top: MediaQuery.of(context).padding.top + 4,
+            child: const PrivacyEyeButton(dark: true),
           ),
           Positioned(
             left: 8,
@@ -209,11 +225,11 @@ class _FeedPage extends StatelessWidget {
               child: SizedBox(
                 width: c.value.size.width > 0 ? c.value.size.width : 1280,
                 height: c.value.size.height > 0 ? c.value.size.height : 720,
-                child: c.buildVideo(),
+                child: PrivacyBlur(sigma: 18, child: c.buildVideo()),
               ),
             )
           else if (img.isNotEmpty)
-            Image.network(img, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink()),
+            PrivacyBlur(sigma: 18, child: Image.network(img, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink())),
           const DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
@@ -244,11 +260,7 @@ class _FeedPage extends StatelessWidget {
               children: [
                 _sideAction(Icons.favorite_rounded, liked ? '已喜欢' : '喜欢', liked ? AppColors.accent : Colors.white, onTap: onDoubleTap),
                 const SizedBox(height: 18),
-                _sideAction(Icons.mode_comment_rounded, '评论', Colors.white),
-                const SizedBox(height: 18),
-                _sideAction(Icons.bookmark_rounded, '收藏', Colors.white),
-                const SizedBox(height: 18),
-                _sideAction(Icons.ios_share_rounded, '分享', Colors.white),
+
               ],
             ),
           ),
@@ -267,7 +279,7 @@ class _FeedPage extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 8),
-                Text(item.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700, height: 1.35)),
+                PrivacyBlur(sigma: 10, child: Text(item.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700, height: 1.35))),
                 const SizedBox(height: 8),
                 Text(
                   item.author.isNotEmpty ? '@${item.author}' : '抖阴 · ${item.score.isNotEmpty ? "热度 ${item.score}" : "长按 2x 加速"}',

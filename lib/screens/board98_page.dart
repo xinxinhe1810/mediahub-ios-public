@@ -267,7 +267,7 @@ class _Thread98PageState extends State<Thread98Page> {
               : ListView(
                   padding: const EdgeInsets.fromLTRB(14, 6, 14, 30),
                   children: [
-                    Text('${d['title'] ?? widget.title}', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, height: 1.4)),
+                    PrivacyBlur(sigma: 8, child: Text('${d['title'] ?? widget.title}', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, height: 1.4))),
                     if ('${d['uid'] ?? ''}'.isNotEmpty) ...[
                       const SizedBox(height: 7),
                       InkWell(

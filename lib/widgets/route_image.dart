@@ -148,6 +148,7 @@ class _RouteImageState extends State<RouteImage> {
     await RoutePrefs.setManualImg(widget.src, target);
     if (!mounted) return;
     final next = target == 'proxy' ? _fallback(widget.url) : _withoutDirect(widget.url);
+    _webAttempt++;
     _webTimer?.cancel();
     _webCtrl = null;
     _webBusy = false;
@@ -361,6 +362,7 @@ class _RouteImageState extends State<RouteImage> {
   void _webFailed([int? attempt]) {
     if (!mounted) return;
     if (attempt != null && attempt != _webAttempt) return;
+    if (_loaded) return;
     if (!_webBusy && _failed) return;
     _webTimer?.cancel();
     _webCtrl = null;

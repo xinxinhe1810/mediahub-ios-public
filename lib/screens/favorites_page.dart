@@ -6,6 +6,7 @@ import '../data/sources.dart';
 import '../models/models.dart';
 import '../theme/tokens.dart';
 import '../widgets/route_image.dart';
+import '../widgets/privacy_eye.dart';
 import 'detail_page.dart';
 
 class FavoritesPage extends StatefulWidget {
@@ -44,8 +45,8 @@ class _FavoritesPageState extends State<FavoritesPage> {
   }
 
   void _open(Map<String, dynamic> it) {
-    final src = findSource('${it['src']}');
-    if (src == null) return;
+    final rawSrc = '${it['src']}';
+    final src = findSource(rawSrc == 't98' ? '98t' : rawSrc) ?? SourceDef(key: rawSrc, name: rawSrc, group: '其他', desc: '', layout: 'poster', ratio: 'video', actions: const [], tabs: const [TabDef('new', '最新')]);
     final item = MediaItem(
       id: '${it['id']}',
       title: '${it['title'] ?? it['id']}',
@@ -99,7 +100,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
                                 fit: StackFit.expand,
                                 children: [
                                   Container(color: const Color(0xFFE3EBE8)),
-                                  if (img.isNotEmpty) RouteImage(src: '${it['src'] ?? ''}', url: img, fit: BoxFit.cover, errorWidget: const SizedBox.shrink()),
+                                  if (img.isNotEmpty) PrivacyBlur(child: RouteImage(src: '${it['src'] ?? ''}', url: img, fit: BoxFit.cover, errorWidget: const SizedBox.shrink())),
                                   Positioned(
                                     right: 4,
                                     top: 4,
@@ -115,7 +116,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
                             ),
                           ),
                           const SizedBox(height: 6),
-                          Text('${it['title'] ?? it['id']}', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, height: 1.35)),
+                          PrivacyBlur(sigma: 8, child: Text('${it['title'] ?? it['id']}', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, height: 1.35))),
                         ],
                       ),
                     );
