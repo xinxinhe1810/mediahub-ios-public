@@ -52,8 +52,39 @@ class PrivacyBlur extends StatelessWidget {
     return ValueListenableBuilder<bool>(
       valueListenable: Privacy.enabled,
       builder: (_, priv, __) => priv
-          ? ImageFiltered(imageFilter: ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma), child: child)
+          ? RepaintBoundary(
+              child: ImageFiltered(
+                imageFilter: ui.ImageFilter.blur(sigmaX: sigma > 12 ? 12 : sigma, sigmaY: sigma > 12 ? 12 : sigma),
+                child: child,
+              ),
+            )
           : child,
+    );
+  }
+}
+
+
+/// 隐私模式下用静态封面替代实时视频，避免每帧视频都做高斯模糊。
+class PrivacyVideo extends StatelessWidget {
+  final Widget child;
+  final Widget? fallback;
+  final double sigma;
+  const PrivacyVideo({super.key, required this.child, this.fallback, this.sigma = 12});
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: Privacy.enabled,
+      builder: (_, priv, __) {
+        if (!priv) return child;
+        final bg = fallback ?? Container(color: const Color(0xFF0A1412));
+        return RepaintBoundary(
+          child: ImageFiltered(
+            imageFilter: ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+            child: bg,
+          ),
+        );
+      },
     );
   }
 }

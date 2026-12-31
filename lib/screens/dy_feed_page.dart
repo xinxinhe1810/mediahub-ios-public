@@ -225,11 +225,11 @@ class _FeedPage extends StatelessWidget {
               child: SizedBox(
                 width: c.value.size.width > 0 ? c.value.size.width : 1280,
                 height: c.value.size.height > 0 ? c.value.size.height : 720,
-                child: PrivacyBlur(sigma: 18, child: c.buildVideo()),
+                child: PrivacyVideo(sigma: 12, fallback: img.isNotEmpty ? Image.network(img, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink()) : null, child: c.buildVideo()),
               ),
             )
           else if (img.isNotEmpty)
-            PrivacyBlur(sigma: 18, child: Image.network(img, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink())),
+            PrivacyBlur(sigma: 12, child: Image.network(img, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink())),
           const DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(

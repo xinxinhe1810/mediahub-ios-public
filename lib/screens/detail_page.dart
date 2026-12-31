@@ -420,7 +420,11 @@ class _DetailPageState extends State<DetailPage> {
                                         Center(
                                           child: AspectRatio(
                                             aspectRatio: _inlineCtrl!.value.aspectRatio > 0 ? _inlineCtrl!.value.aspectRatio : 16 / 9,
-                                            child: PrivacyBlur(sigma: 18, child: _inlineCtrl!.buildVideo()),
+                                            child: PrivacyVideo(
+                                              sigma: 12,
+                                              fallback: cover.isNotEmpty ? Image.network(cover, fit: BoxFit.cover, cacheWidth: 720, errorBuilder: (_, __, ___) => const SizedBox.shrink()) : null,
+                                              child: _inlineCtrl!.buildVideo(),
+                                            ),
                                           ),
                                         ),
                                       if (_inlineLoading)
