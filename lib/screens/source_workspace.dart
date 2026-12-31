@@ -18,6 +18,15 @@ import 'search_page.dart';
 import 'tags_pages.dart';
 import 'favorites_page.dart';
 import 'more_pages.dart';
+import '../services/source_cats.dart';
+import '../widgets/source_cat_bar.dart';
+
+/// 顶部一级分类 tab 的横滑目标：左滑下一个、右滑上一个，端点/低速返回 -1。
+int sourceTabSwipeTarget(int count, int current, double velocity) {
+  if (count < 2 || current < 0 || velocity.abs() <= 220) return -1;
+  final next = velocity < 0 ? current + 1 : current - 1;
+  return (next < 0 || next >= count) ? -1 : next;
+}
 
 class SourceWorkspace extends StatefulWidget {
   final SourceDef source;
@@ -40,6 +49,9 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
   int _requestId = 0;
   List<LocalDir> _localDirs = [];
   String _lsCat = '';
+  List<SourceCat> _cats = const [];
+  final Set<String> _selCats = {};
+  int _catSeq = 0;
   bool _lsPref = false;
 
   @override
@@ -50,6 +62,47 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
     _scrollController = ScrollController(initialScrollOffset: UiMemory.scroll(widget.source.key));
     _scrollController.addListener(_onScroll);
     if (widget.source.key == 'local') _loadLocalDirs();
+    _load(reset: true);
+    _loadCats();
+  }
+
+  /// 拉取当前源/当前 tab 的二级分类（失败/无则空，保持默认列表）。
+  Future<void> _loadCats() async {
+    final seq = ++_catSeq;
+    final cats = await SourceCats.fetch(widget.source.key, _tab);
+    if (!mounted || seq != _catSeq) return;
+    setState(() {
+      _cats = cats;
+      _selCats.removeWhere((n) => !cats.any((c) => c.name == n));
+    });
+  }
+
+  List<SourceCat> get _pickedCats => _cats.where((c) => _selCats.contains(c.name)).toList();
+
+  /// AV 的二级分类直接作为 list kind；其他源保留原 tab kind。
+  String get _listKind {
+    if (widget.source.key == 'av' && _pickedCats.isNotEmpty) {
+      final k = _pickedCats.first.listKind;
+      if (k != null && k.isNotEmpty) return k;
+    }
+    return _tab;
+  }
+
+  /// 二级分类随列表请求携带的筛选参数：cats=多选名；id=单选主分类（tx 等源按 id 过滤）。
+  Map<String, String> get _catQuery {
+    final picked = _pickedCats;
+    if (picked.isEmpty) return const {};
+    final q = <String, String>{'cats': picked.map((e) => e.name).join(',')};
+    if (widget.source.key != 'av') q['id'] = picked.first.name;
+    return q;
+  }
+
+  void _applyCats(Set<String> next) {
+    setState(() {
+      _selCats
+        ..clear()
+        ..addAll(next);
+    });
     _load(reset: true);
   }
 
@@ -99,7 +152,7 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
     try {
       final res = widget.source.key == 'local'
           ? await MediaHubApi.instance.localList(page: _page, cat: _lsCat, pref: _lsPref)
-          : await MediaHubApi.instance.list(widget.source.key, _tab, page: _page);
+          : await MediaHubApi.instance.list(widget.source.key, _listKind, page: _page, extra: _catQuery);
       if (!mounted || rid != _requestId) return;
       final seen = _items.map((e) => e.id).toSet();
       final add = res.items.where((e) => !seen.contains(e.id)).toList();
@@ -123,11 +176,9 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
 
   void _swipeTab(double velocity) {
     final tabs = widget.source.tabs;
-    if (tabs.length < 2) return;
     final i = tabs.indexWhere((t) => t.key == _tab);
-    if (i < 0) return;
-    final next = velocity < 0 ? i + 1 : i - 1;
-    if (next < 0 || next >= tabs.length) return;
+    final next = sourceTabSwipeTarget(tabs.length, i, velocity);
+    if (next < 0) return;
     _selectTab(tabs[next].key);
   }
 
@@ -135,9 +186,14 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
     if (key == _tab) return;
     UiMemory.saveTab(widget.source.key, key);
     UiMemory.saveScroll(widget.source.key, 0);
-    setState(() => _tab = key);
+    setState(() {
+      _tab = key;
+      _selCats.clear();
+      _cats = const [];
+    });
     if (_scrollController.hasClients) _scrollController.jumpTo(0);
     _load(reset: true);
+    _loadCats();
   }
 
   void _open(MediaItem item) {
@@ -164,6 +220,7 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
           children: [
             _topbar(s),
             _tabs(s),
+            if (s.key != 'local') SourceCatBar(cats: _cats, selected: _selCats, onChanged: _applyCats),
             Expanded(
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,

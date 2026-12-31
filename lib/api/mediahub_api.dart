@@ -222,9 +222,14 @@ class MediaHubApi {
     return jsonDecode(utf8.decode(r.bodyBytes));
   }
 
-  Future<ListResult> list(String src, String kind, {int page = 1}) async {
-    final path = '/api/s/list?src=${Uri.encodeQueryComponent(src)}'
+  Future<ListResult> list(String src, String kind, {int page = 1, Map<String, String> extra = const {}}) async {
+    var path = '/api/s/list?src=${Uri.encodeQueryComponent(src)}'
         '&kind=${Uri.encodeQueryComponent(kind)}&page=$page&meta=1';
+    // v4.3: 二级分类筛选参数（id / cats 等），默认不传，保持原列表行为
+    for (final e in extra.entries) {
+      if (e.value.isEmpty) continue;
+      path += '&${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}';
+    }
     final data = await _getJson(path);
     List raw;
     if (data is Map && data['items'] is List) {

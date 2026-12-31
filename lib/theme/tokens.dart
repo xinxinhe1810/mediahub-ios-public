@@ -20,9 +20,9 @@ class AppColors {
   static const accent = Color(0xFF68DCCA);
   static const accentSoft = Color(0xFF193A39);
   static const bg = Color(0xFF101114);
-  static const surface = Color(0xFF181A20);
-  static const surface2 = Color(0xFF202126);
-  static const border = Color(0x18FFFFFF);
+  static const surface = Color(0xFF202126);
+  static const surface2 = Color(0xFF26272D);
+  static const border = Color(0xFF2B2C33);
   static const text = Color(0xFFF6F7FB);
   static const text2 = Color(0xFFA6A9B2);
   static const text3 = Color(0xFF7E828E);

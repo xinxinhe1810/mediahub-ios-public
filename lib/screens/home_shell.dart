@@ -22,6 +22,7 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
+  static const _tabCount = 5;
   int _tab = 0;
   List<SourceDef> _all = const [];
   List<String> _groups = const [];
@@ -115,6 +116,11 @@ class _HomeShellState extends State<HomeShell> {
     Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const SearchPage()));
   }
 
+  void _goTab(int i) {
+    if (i < 0 || i >= _tabCount || i == _tab) return;
+    setState(() => _tab = i);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -128,12 +134,14 @@ class _HomeShellState extends State<HomeShell> {
           const MePage(),
         ],
       ),
-      bottomNavigationBar: GlassContainer(
-        borderRadius: BorderRadius.zero,
-        blur: 22,
+      bottomNavigationBar: Container(
+        decoration: const BoxDecoration(
+          color: AppColors.bg,
+          border: Border(top: BorderSide(color: AppColors.border, width: 1)),
+        ),
         child: BottomNavigationBar(
           currentIndex: _tab,
-          onTap: (i) => setState(() => _tab = i),
+          onTap: (i) => _goTab(i),
           type: BottomNavigationBarType.fixed,
           backgroundColor: Colors.transparent,
           selectedItemColor: Theme.of(context).colorScheme.primary,

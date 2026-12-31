@@ -65,4 +65,38 @@ void main() {
     await upstream.close(force: true);
     try { await tmp.delete(recursive: true); } catch (_) {}
   });
+
+  test('播放前探测/直链预热使用 HEAD，不再用 GET 拉数据', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    var heads = 0;
+    var gets = 0;
+    upstream.listen((req) async {
+      if (req.method == 'HEAD') {
+        heads++;
+        req.response.statusCode = 200;
+        req.response.headers.contentLength = 1024;
+        await req.response.close();
+      } else {
+        gets++;
+        req.response.statusCode = 200;
+        req.response.add(List<int>.filled(64, 1));
+        await req.response.close();
+      }
+    });
+    final proxy = LocalHlsProxy.instance;
+    final tmp = await Directory.systemTemp.createTemp('mh_hls_head_');
+    LocalHlsProxy.cacheDirOverride = tmp.path;
+    await proxy.close();
+    final direct = 'http://127.0.0.1:${upstream.port}/api/ls/play?id=1';
+    expect(LocalHlsProxy.isHeadProbeCandidate(direct), isTrue);
+    final status = await proxy.headProbe(direct, const {'Referer': 'https://example.test/'});
+    expect(status, 200);
+    await proxy.warm(direct, const {'Referer': 'https://example.test/'});
+    expect(heads, greaterThanOrEqualTo(2));
+    expect(gets, 0, reason: '探测/预热直链不得再用 GET 拉正文');
+    await proxy.close();
+    await upstream.close(force: true);
+    LocalHlsProxy.cacheDirOverride = null;
+    try { await tmp.delete(recursive: true); } catch (_) {}
+  });
 }

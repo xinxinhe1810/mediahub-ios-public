@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 
 import 'player/local_hls_proxy.dart';
 import 'screens/home_shell.dart';
+import 'services/network_probe.dart';
+import 'services/playback_settings.dart';
 import 'state/privacy.dart';
 import 'state/server_config.dart';
 import 'theme/tokens.dart';
@@ -14,7 +16,7 @@ Future<void> main() async {
   PaintingBinding.instance.imageCache.maximumSizeBytes = 220 << 20;
   PaintingBinding.instance.imageCache.maximumSize = 300;
   // 两个 prefs 并行读取；MediaKit 延迟到首次播放前初始化
-  await Future.wait([ServerConfig.load(), Privacy.load()]);
+  await Future.wait([ServerConfig.load(), Privacy.load(), PlaybackSettings.load()]);
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
     statusBarIconBrightness: Brightness.light,
@@ -24,6 +26,8 @@ Future<void> main() async {
   // 首帧后再预建本地代理与缓存索引，不阻塞冷启动
   WidgetsBinding.instance.addPostFrameCallback((_) {
     LocalHlsProxy.instance.prestart();
+    // 启动网络探测（LAN / Tailscale / IPv6 / 公网）→ 给 RouteRanker 提供新鲜排序依据
+    NetworkProbe.run();
   });
 }
 

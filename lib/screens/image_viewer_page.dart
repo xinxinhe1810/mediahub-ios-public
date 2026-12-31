@@ -7,6 +7,9 @@ import '../widgets/privacy_eye.dart';
 import '../api/mediahub_api.dart';
 
 class ImageViewerPage extends StatefulWidget {
+  /// 测试/诊断：每次发起图片请求时回调（kind: thumb | orig）。
+  static void Function(String kind, String url)? debugOnRequest;
+
   final List<String> images;
   final int initialIndex;
   final String title;
@@ -25,8 +28,10 @@ class ImageViewerPage extends StatefulWidget {
   State<ImageViewerPage> createState() => _ImageViewerPageState();
 }
 
-class _ImageViewerPageState extends State<ImageViewerPage> {
+class _ImageViewerPageState extends State<ImageViewerPage> with SingleTickerProviderStateMixin {
   late final PageController _pageController;
+  AnimationController? _bounceCtrl;
+  int? _bounceIdx;
   late int _index;
   double _zoom = 1;
   final Map<int, TransformationController> _tcs = {};
@@ -50,6 +55,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
   @override
   void dispose() {
     _hideTimer?.cancel();
+    _bounceCtrl?.dispose();
     for (final tc in _tcs.values) { tc.dispose(); }
     _pageController.dispose();
     super.dispose();
@@ -160,8 +166,11 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
                       _glassTextButton(
                         _origReadyIds.contains(_index)
                             ? '原图 ✓'
-                            : (_origRequested.contains(_index) && !_origFailedIds.contains(_index) ? '原图加载中' : '原图'),
+                            : (_origRequested.contains(_index) && !_origFailedIds.contains(_index)
+                                ? '原图加载中…'
+                                : (_origFailedIds.contains(_index) ? '原图重试' : '原图')),
                         () => _loadOriginal(force: true),
+                        key: const ValueKey('viewer-orig-btn'),
                       ),
                       const SizedBox(width: 6),
                     ],
@@ -189,7 +198,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
                         Text('${_index + 1} / ${widget.images.length}', style: const TextStyle(color: Colors.white70, fontSize: 11)),
                       const SizedBox(height: 8),
                       Text(
-                        _zoom > 1.05 ? '双指缩放中 · 双击恢复后可下滑关闭' : '左右切图 · 双指缩放 · 双击放大/恢复 · 下滑关闭',
+                        _zoom > 1.02 ? '放大中 · 单指拖动看细节 · 双击恢复后可左右切图' : '左右切图 · 双指缩放（可捏小回弹）· 双击 2.5x 放大/恢复 · 下滑关闭',
                         style: const TextStyle(color: Colors.white38, fontSize: 10),
                       ),
                       const SizedBox(height: 4),
@@ -218,13 +227,43 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     return s.isFinite ? s : 1;
   }
 
-  void _resetZoom(int idx) {
+  void _resetZoom(int idx, {bool animate = false}) {
     final tc = _tcs[idx];
-    if (tc != null) tc.value = Matrix4.identity();
+    if (tc == null) {
+      if (_zoom != 1) setState(() => _zoom = 1);
+      return;
+    }
+    if (animate) {
+      _bounceToIdentity(idx, tc);
+    } else {
+      tc.value = Matrix4.identity();
+    }
     if (_zoom != 1) setState(() => _zoom = 1);
   }
 
+  /// 捏合到 1x 以下松手后回弹到 1x（180ms easeOut）。
+  void _bounceToIdentity(int idx, TransformationController tc) {
+    _bounceCtrl?.dispose();
+    final ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 180));
+    _bounceCtrl = ctrl;
+    _bounceIdx = idx;
+    final anim = Matrix4Tween(begin: tc.value.clone(), end: Matrix4.identity())
+        .animate(CurvedAnimation(parent: ctrl, curve: Curves.easeOut));
+    ctrl.addListener(() {
+      if (_bounceIdx == idx && _tcs[idx] == tc) tc.value = anim.value;
+    });
+    ctrl.forward();
+  }
+
+  void _cancelBounce() {
+    _bounceCtrl?.stop();
+    _bounceCtrl?.dispose();
+    _bounceCtrl = null;
+    _bounceIdx = null;
+  }
+
   void _doubleTap(int idx) {
+    _cancelBounce();
     final tc = _tcs.putIfAbsent(idx, () => TransformationController());
     if (_scaleOf(idx) > 1.05) {
       _resetZoom(idx);
@@ -248,9 +287,12 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
       onDoubleTap: () => _doubleTap(idx),
       child: InteractiveViewer(
         transformationController: tc,
-        minScale: 1,
+        // v4.3: 允许捏合到 0.8x（松手回弹 1x）；放大后单指平移始终可用（1x 时边界自然锁住不动）
+        minScale: 0.8,
         maxScale: 4,
-        panEnabled: _zoom > 1.05,
+        panEnabled: true,
+        scaleEnabled: true,
+        onInteractionStart: (_) => _cancelBounce(),
         onInteractionUpdate: (details) {
           final next = tc.value.getMaxScaleOnAxis();
           if (next.isFinite && (next - _zoom).abs() > .01) {
@@ -258,8 +300,15 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
           }
         },
         onInteractionEnd: (_) {
-          final next = tc.value.getMaxScaleOnAxis().clamp(1.0, 4.0);
-          if (!next.isFinite) return;
+          final raw = tc.value.getMaxScaleOnAxis();
+          if (!raw.isFinite) return;
+          if (raw < 0.995) {
+            // 捏小到 1x 以下 → 回弹到 1x
+            _cancelBounce();
+            _resetZoom(idx, animate: true);
+            return;
+          }
+          final next = raw.clamp(1.0, 4.0);
           if ((next - _zoom).abs() > .01) setState(() => _zoom = next);
         },
         child: Center(
@@ -287,8 +336,9 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     );
   }
 
-  Widget _glassButton(IconData icon, VoidCallback onTap) {
+  Widget _glassButton(IconData icon, VoidCallback onTap, {Key? key}) {
     return InkWell(
+      key: key,
       onTap: onTap,
       customBorder: const CircleBorder(),
       child: Container(
@@ -300,8 +350,9 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     );
   }
 
-  Widget _glassTextButton(String text, VoidCallback onTap) {
+  Widget _glassTextButton(String text, VoidCallback onTap, {Key? key}) {
     return InkWell(
+      key: key,
       onTap: onTap,
       borderRadius: BorderRadius.circular(10),
       child: Container(
@@ -343,6 +394,7 @@ class _ProgressiveImageState extends State<_ProgressiveImage> {
       _origReady = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => widget.onOriginalState?.call(true));
     }
+    ImageViewerPage.debugOnRequest?.call('thumb', _thumb);
     if (widget.loadOriginal) _loadOrig();
   }
 
@@ -358,6 +410,7 @@ class _ProgressiveImageState extends State<_ProgressiveImage> {
     if (_origReady || _loading) return;
     final gen = ++_reqGen;
     var failed = false;
+    ImageViewerPage.debugOnRequest?.call('orig', _orig);
     setState(() { _loading = true; _origFailed = false; });
     try {
       await precacheImage(
@@ -370,16 +423,23 @@ class _ProgressiveImageState extends State<_ProgressiveImage> {
       if (!mounted || gen != _reqGen) return;
       if (failed) {
         setState(() { _origFailed = true; _loading = false; });
-        widget.onOriginalState?.call(false);
+        _notifyOriginal(false);
         return;
       }
       setState(() { _origReady = true; _loading = false; });
-      widget.onOriginalState?.call(true);
+      _notifyOriginal(true);
     } catch (_) {
       if (!mounted || gen != _reqGen) return;
       setState(() { _origFailed = true; _loading = false; });
-      widget.onOriginalState?.call(false);
+      _notifyOriginal(false);
     }
+  }
+
+  /// 回调父级放到帧后，避免图片加载立即失败时在 build 阶段触发父级 setState。
+  void _notifyOriginal(bool ok) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onOriginalState?.call(ok);
+    });
   }
 
   @override

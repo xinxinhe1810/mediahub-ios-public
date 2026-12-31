@@ -23,6 +23,8 @@ import 'player_page.dart';
 class GlobalFeedPage extends StatefulWidget {
   final VoidCallback? onOpenSources;
   final VoidCallback? onSearch;
+  /// 预取窗：当前条之后预解析 playInfo 的条数（v4.3）。
+  static const int prefetchWindow = 3;
   const GlobalFeedPage({super.key, this.onOpenSources, this.onSearch});
 
   @override
@@ -186,9 +188,10 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
     await LocalHlsProxy.instance.warm(info.url, info.headers);
   }
 
+  /// v4.3: playInfo 预取窗 3 —— 优先后面 3 条（当前页 +1/+2/+3），再补前 1 条；并发 2、切页失效。
   void _prefetchAround(int center) {
     final gen = ++_prefetchGen;
-    final order = <int>[center + 1, center - 1, center + 2, center - 2, center + 3, center - 3];
+    final order = <int>[center + 1, center + 2, center + 3, center - 1];
     // 并发 2，当前页优先插队；切页后旧任务通过 gen 失效
     Future<void> worker(int slot) async {
       for (var n = slot; n < order.length; n += 2) {
@@ -358,7 +361,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
             return;
           }
           if (v.isInitialized && v.position.inSeconds > 0 && v.position.inSeconds % 2 == 0) {
-            PlaybackResume.save(p.it.src, p.it.id, v.position);
+            PlaybackResume.save(p.it.src, p.it.id, v.position, ep: p.epNo);
           }
         });
         _noticeTimers.remove(i)?.cancel();
@@ -370,7 +373,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
         c = active;
         // 续播：恢复上次进度（太短不恢复）；不阻塞起播
         try {
-          final sec = await PlaybackResume.load(p.it.src, p.it.id);
+          final sec = await PlaybackResume.load(p.it.src, p.it.id, ep: p.epNo);
           if (sec > 3 && c.value.duration.inSeconds > sec + 2) {
             await c.seekTo(Duration(seconds: sec));
           }
@@ -478,7 +481,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
     final c = _controllers[i];
     final p = _prepared[i] ?? _preparedProxy[i];
     if (c != null && p != null && c.value.isInitialized && c.value.position.inSeconds > 0) {
-      PlaybackResume.save(p.it.src, p.it.id, c.value.position, force: true);
+      PlaybackResume.save(p.it.src, p.it.id, c.value.position, ep: p.epNo, force: true);
     }
   }
 
@@ -748,8 +751,8 @@ class _FeedSlide extends StatelessWidget {
       onTap: onTap,
       onDoubleTap: onDoubleTap,
       onHorizontalDragEnd: (d) {
-        // v4.2: 推荐流右滑进入详情
-        if ((d.primaryVelocity ?? 0) > 260) onDetail();
+        // v4.2: 推荐流右滑进入详情；v4.3: 左滑同样进入详情（左右都可，避免误判方向）
+        if (FeedGestures.isDetailSwipe(d.primaryVelocity ?? 0)) onDetail();
       },
       child: _visual(context, img, c, ready, playing, srcName, privacy),
     );
@@ -860,6 +863,8 @@ class _FeedSlide extends StatelessWidget {
                 const SizedBox(height: 16),
                 _sideAction(Icons.swap_horiz_rounded, '线路', Colors.white, onTap: onSwitchRoute),
                 const SizedBox(height: 16),
+                _sideAction(Icons.fullscreen_rounded, '全屏', Colors.white, onTap: onFullscreen, key: const ValueKey('feed-fullscreen-btn')),
+                const SizedBox(height: 16),
                 _sideAction(Icons.info_outline_rounded, '详情', Colors.white, onTap: onDetail),
               ],
             ),
@@ -883,7 +888,7 @@ class _FeedSlide extends StatelessWidget {
                     ? PrivacyBlur(sigma: 8, child: Text(item.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700, height: 1.35)))
                     : Text(item.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700, height: 1.35)),
                 const SizedBox(height: 8),
-                Text('上滑下一条 · 右滑进详情 · 轻点暂停 · 双击喜欢', style: const TextStyle(color: Colors.white38, fontSize: 10)),
+                Text('上滑下一条 · 左右滑进详情 · 轻点暂停 · 双击喜欢', style: const TextStyle(color: Colors.white38, fontSize: 10)),
               ],
             ),
           ),
@@ -892,7 +897,7 @@ class _FeedSlide extends StatelessWidget {
               left: 0,
               right: 0,
               bottom: MediaQuery.of(context).padding.bottom,
-              child: _FeedBottomControls(
+              child: FeedBottomControls(
                 controller: c!,
                 onFullscreen: onFullscreen,
               ),
@@ -901,8 +906,9 @@ class _FeedSlide extends StatelessWidget {
     );
   }
 
-  Widget _sideAction(IconData icon, String label, Color color, {VoidCallback? onTap}) {
+  Widget _sideAction(IconData icon, String label, Color color, {VoidCallback? onTap, Key? key}) {
     return GestureDetector(
+      key: key,
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Column(
@@ -922,16 +928,16 @@ class _FeedSlide extends StatelessWidget {
 }
 
 
-class _FeedBottomControls extends StatefulWidget {
+class FeedBottomControls extends StatefulWidget {
   final MhVideoController controller;
   final VoidCallback onFullscreen;
-  const _FeedBottomControls({required this.controller, required this.onFullscreen});
+  const FeedBottomControls({super.key, required this.controller, required this.onFullscreen});
 
   @override
-  State<_FeedBottomControls> createState() => _FeedBottomControlsState();
+  State<FeedBottomControls> createState() => _FeedBottomControlsState();
 }
 
-class _FeedBottomControlsState extends State<_FeedBottomControls> {
+class _FeedBottomControlsState extends State<FeedBottomControls> {
   bool _expanded = false;
   double? _dragRatio;
 
@@ -942,7 +948,7 @@ class _FeedBottomControlsState extends State<_FeedBottomControls> {
   }
 
   @override
-  void didUpdateWidget(covariant _FeedBottomControls oldWidget) {
+  void didUpdateWidget(covariant FeedBottomControls oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onTick);
@@ -989,19 +995,36 @@ class _FeedBottomControlsState extends State<_FeedBottomControls> {
           }
           setState(() => _dragRatio = null);
         },
-        child: Container(
-          height: 28,
-          alignment: Alignment.bottomCenter,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(999),
-            child: LinearProgressIndicator(
-              value: ratio,
-              minHeight: 3,
-              backgroundColor: Colors.white24,
-              valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFFA0C9FF)),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // v4.3: 拖动中显示目标时间 / 百分比
+            if (_dragRatio != null)
+              Container(
+                key: const ValueKey('feed-drag-hud'),
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(color: const Color(0xCC0C0F18), borderRadius: BorderRadius.circular(999)),
+                child: Text(
+                  '${_fmt(Duration(milliseconds: durMs > 0 ? (_dragRatio! * durMs).round() : 0))} / ${_fmt(val.duration)} · ${(ratio * 100).round()}%',
+                  style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+                ),
+              ),
+            Container(
+              height: 28,
+              alignment: Alignment.bottomCenter,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  value: ratio,
+                  minHeight: 3,
+                  backgroundColor: Colors.white24,
+                  valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFFA0C9FF)),
+                ),
+              ),
             ),
-          ),
+          ],
         ),
       );
     }
@@ -1022,7 +1045,13 @@ class _FeedBottomControlsState extends State<_FeedBottomControls> {
                 child: Icon(val.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded, color: Colors.white, size: 22),
               ),
               const SizedBox(width: 8),
-              Text('${_fmt(val.position)} / ${_fmt(val.duration)}', style: const TextStyle(color: Colors.white70, fontSize: 11)),
+              Text(
+                _dragRatio == null
+                    ? '${_fmt(val.position)} / ${_fmt(val.duration)}'
+                    : '${_fmt(Duration(milliseconds: durMs > 0 ? (_dragRatio! * durMs).round() : 0))} / ${_fmt(val.duration)} · ${(ratio * 100).round()}%',
+                key: const ValueKey('feed-time-label'),
+                style: const TextStyle(color: Colors.white70, fontSize: 11),
+              ),
               const Spacer(),
               GestureDetector(
                 onTap: widget.onFullscreen,
@@ -1055,6 +1084,7 @@ class _FeedBottomControlsState extends State<_FeedBottomControls> {
               thumbColor: Colors.white,
             ),
             child: Slider(
+              key: const ValueKey('feed-seek-slider'),
               value: ratio,
               onChanged: (v) => setState(() => _dragRatio = v),
               onChangeEnd: (v) {
@@ -1075,4 +1105,11 @@ class _Prepared {
   final int epNo;
   final PlayInfo info;
   const _Prepared({required this.it, required this.vid, required this.epNo, required this.info});
+}
+
+
+/// 推荐流手势判定（v4.3）：左右滑都进入详情，避免方向误判。
+class FeedGestures {
+  static const double swipeVelocity = 260;
+  static bool isDetailSwipe(double velocity) => velocity.abs() > swipeVelocity;
 }

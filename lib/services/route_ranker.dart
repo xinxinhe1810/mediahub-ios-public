@@ -15,11 +15,38 @@ class RouteRanker {
   final Map<String, int> _penalties = {}; // "src|path" -> penalty score
   int _lastNasRttMs = 15;
 
+  // 启动网络探测提供的新鲜度（v4.3）：TTL 内优先用探测到的 scope，避免沿用旧排序结论。
+  NetworkScope? _probedScope;
+  int _probeRttMs = 0;
+  DateTime? _probedAt;
+  static const Duration probeTtl = Duration(minutes: 10);
+
   void recordNasRtt(int ms) {
     if (ms > 0) _lastNasRttMs = ms;
   }
 
   int get lastNasRttMs => _lastNasRttMs;
+
+  void applyProbe({required NetworkScope scope, required int rttMs}) {
+    _probedScope = scope;
+    _probeRttMs = rttMs > 0 ? rttMs : 0;
+    _probedAt = DateTime.now();
+    if (rttMs > 0) _lastNasRttMs = rttMs;
+  }
+
+  bool get hasFreshProbe =>
+      _probedScope != null &&
+      _probedAt != null &&
+      DateTime.now().difference(_probedAt!) < probeTtl;
+
+  DateTime? get probedAt => _probedAt;
+  NetworkScope? get probedScope => _probedScope;
+
+  void clearProbe() {
+    _probedScope = null;
+    _probeRttMs = 0;
+    _probedAt = null;
+  }
 
   /// 自动识别当前连接的 NAS 属于局域网、Tailscale、IPv6 公网还是普通公网。
   static NetworkScope detectScope(String baseUrl, {int? nasRttMs}) {
@@ -91,7 +118,9 @@ class RouteRanker {
     if (isLocalOnlySource || src == 'local' || src == 'av' || src == 'gal') {
       return const [MediaLoadPath.local];
     }
-    final scope = detectScope(baseUrl, nasRttMs: nasRttMs ?? _lastNasRttMs);
+    final scope = hasFreshProbe
+        ? _probedScope!
+        : detectScope(baseUrl, nasRttMs: nasRttMs ?? (_probeRttMs > 0 ? _probeRttMs : _lastNasRttMs));
     final wan = isWanScope(scope);
 
     // 基础顺序：

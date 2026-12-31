@@ -4,22 +4,21 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
-import '../player/mh_video.dart';
 import '../services/route_prefs.dart';
 
 import '../api/mediahub_api.dart';
 import '../data/sources.dart';
 import '../models/models.dart';
-import '../services/playback_resume.dart';
-import '../state/privacy.dart';
+import '../services/image_decode.dart';
+import '../services/playback_settings.dart';
 import '../theme/tokens.dart';
 import '../widgets/confirm_unlike.dart';
+import '../widgets/archive_status_bar.dart';
 import '../widgets/media_card.dart';
 import '../widgets/route_image.dart';
 import '../navigation/transitions.dart';
 import '../widgets/privacy_eye.dart';
 import 'author_gallery_pages.dart';
-import 'image_grid_page.dart';
 import 'image_viewer_page.dart';
 import 'tags_pages.dart';
 import 'player_page.dart';
@@ -28,6 +27,19 @@ class DetailPage extends StatefulWidget {
   final SourceDef source;
   final MediaItem item;
   const DetailPage({super.key, required this.source, required this.item});
+
+  /// 下一个逻辑集号（按 eps 顺序，无下一集返回 null）——与播放器连播判定共用。
+  static int? nextEpAfter(List<Episode> eps, int cur) {
+    for (var i = 0; i < eps.length; i++) {
+      final no = eps[i].ep > 0 ? eps[i].ep : i + 1;
+      if (no == cur) {
+        if (i + 1 >= eps.length) return null;
+        final next = eps[i + 1];
+        return next.ep > 0 ? next.ep : i + 2;
+      }
+    }
+    return null;
+  }
 
   @override
   State<DetailPage> createState() => _DetailPageState();
@@ -41,23 +53,8 @@ class _DetailPageState extends State<DetailPage> {
   bool _loading = true;
   bool _error = false;
 
-  // 详情页原地播放器（不直接跳全屏）：先原地播，再放大到全屏
-  MhVideoController? _inlineCtrl;
   Set<int> _doneEps = {};
-  int _inlineEp = 0;
-  int _inlineSeq = 0;
-  bool _inlineLoading = false;
-  bool _inlineReady = false;
-  bool _inlineError = false;
-  bool _inlinePlaying = false;
-  List<SubtitleCue> _subCues = const [];
-  String? _cueText;
-  Map<String, String> _inlineHeaders = const {};
-  String _inlineRoute = 'proxy';
-  String? _routeManual;
-  String _inlineUrl = '';
-  int _lastSaveMs = 0;
-  bool _wasPlayingBeforePrivacy = false;
+  int _curEp = 1; // 详情页当前选集，仅用于高亮；播放统一进 PlayerPage 竖屏全屏
   String? _verdict;
   bool _tasteBusy = false;
   bool _subbed = false;
@@ -76,62 +73,7 @@ class _DetailPageState extends State<DetailPage> {
   @override
   void initState() {
     super.initState();
-    Privacy.enabled.addListener(_onPrivacyChanged);
     _load();
-  }
-
-  void _onPrivacyChanged() {
-    if (!mounted) return;
-    final c = _inlineCtrl;
-    if (c == null) return;
-    if (Privacy.enabled.value) {
-      _wasPlayingBeforePrivacy = c.value.isPlaying;
-      if (c.value.isPlaying) c.pause();
-      if (mounted) setState(() { _inlinePlaying = false; });
-    } else if (_wasPlayingBeforePrivacy && c.value.isInitialized) {
-      c.play();
-      if (mounted) setState(() { _inlinePlaying = true; });
-      _wasPlayingBeforePrivacy = false;
-    }
-  }
-
-  @override
-  void dispose() {
-    Privacy.enabled.removeListener(_onPrivacyChanged);
-    final c = _inlineCtrl;
-    if (c != null && c.value.isInitialized && c.value.position.inSeconds > 0) {
-      PlaybackResume.save(widget.source.key, _vid, c.value.position, force: true);
-    }
-    _inlineCtrl?.removeListener(_onInlineTick);
-    _inlineCtrl?.dispose();
-    super.dispose();
-  }
-
-  void _onInlineTick() {
-    if (!mounted || _inlineCtrl == null) return;
-    final v = _inlineCtrl!.value;
-    if (v.isInitialized && v.position.inSeconds > 0) {
-      final now = DateTime.now().millisecondsSinceEpoch;
-      if (now - _lastSaveMs >= 1000) {
-        _lastSaveMs = now;
-        PlaybackResume.save(widget.source.key, _vid, v.position);
-      }
-    }
-    final cue = subtitleTextAt(_subCues, v.position.inMilliseconds / 1000.0);
-    if (v.isPlaying != _inlinePlaying || cue != _cueText) {
-      setState(() {
-        _inlinePlaying = v.isPlaying;
-        _cueText = cue;
-      });
-    }
-  }
-
-  Future<void> _disposeInline() async {
-    _inlineSeq++;
-    final old = _inlineCtrl;
-    _inlineCtrl = null;
-    old?.removeListener(_onInlineTick);
-    await old?.dispose();
   }
 
   Future<void> _load() async {
@@ -185,197 +127,64 @@ class _DetailPageState extends State<DetailPage> {
   Future<void> _play({int ep = 1}) async {
     final d = _detail;
     if (d == null) return;
-    final sameEp = _inlineEp == ep;
     if (!d.playable) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('这条内容暂不可播放'), behavior: SnackBarBehavior.floating),
       );
       return;
     }
-    // 同一集：原地暂停/继续，不重新初始化（先比较旧集号再更新，修复切集不生效）
-    if (_inlineCtrl != null && sameEp && _inlineReady) {
-      if (_inlineCtrl!.value.isPlaying) {
-        await _inlineCtrl!.pause();
-      } else {
-        await _inlineCtrl!.play();
-      }
-      return;
-    }
-    _inlineEp = ep;
-    final seq = ++_inlineSeq;
-    final old = _inlineCtrl;
-    _inlineCtrl = null;
-    old?.removeListener(_onInlineTick);
-    await old?.dispose();
-    if (!mounted) return;
-    setState(() {
-      _inlineEp = ep;
-      _inlineLoading = true;
-      _inlineReady = false;
-      _inlineError = false;
-      _inlinePlaying = false;
-      _subCues = const [];
-      _cueText = null;
-    });
+    final targetEp = ep > 0 ? ep : 1;
+    setState(() => _curEp = targetEp);
     final lineId = d.lines.isNotEmpty ? d.lines[_lineIdx.clamp(0, d.lines.length - 1)]['id'] : null;
-    _routeManual = RoutePrefs.videoSync(widget.source.key) ?? await RoutePrefs.manualVideo(widget.source.key);
+    final manual = RoutePrefs.videoSync(widget.source.key) ?? await RoutePrefs.manualVideo(widget.source.key);
+    if (!mounted) return;
     final t0 = DateTime.now();
-    final info = await MediaHubApi.instance.playInfo(widget.source.key, _vid, ep: ep, epid: lineId,
-        forceProxy: _routeManual == 'proxy', forceDirect: _routeManual == 'direct');
-    if (!mounted || seq != _inlineSeq) return;
-    if (!mounted || seq != _inlineSeq) return;
-    _inlineHeaders = info.headers;
-    _inlineRoute = info.route;
-    _inlineUrl = info.url;
-    var c = MhVideoController.networkUrl(Uri.parse(info.url), httpHeaders: info.headers);
-    _inlineCtrl = c;
-    c.addListener(_onInlineTick);
+    PlayInfo info;
     try {
-      try {
-        await c.initialize();
-      } catch (_) {
-        // 直连失败/AVPlayer 拒绝该头时，自动回落到 NAS 代理地址
-        if (info.route == 'proxy') rethrow;
-        if (!mounted || seq != _inlineSeq) return;
-        final fallback = PlayInfo(
-          MediaHubApi.playUrl(widget.source.key, _vid, ep: ep),
-          const {},
-          widget.source.key == 'av' || widget.source.key == 'local' ? 'local' : 'proxy',
-        );
-        _inlineUrl = fallback.url;
-        _inlineHeaders = const {};
-        _inlineRoute = fallback.route;
-        var switched = false;
-        try {
-          await c.openUrl(fallback.url, newHeaders: const {});
-          switched = true;
-        } catch (_) {}
-        if (!switched) {
-          c.removeListener(_onInlineTick);
-          try { await c.dispose(); } catch (_) {}
-          c = MhVideoController.networkUrl(Uri.parse(fallback.url));
-          _inlineCtrl = c;
-          c.addListener(_onInlineTick);
-          await c.initialize();
-        }
-      }
-      MediaHubApi.instance.reportRoute(widget.source.key, 'video', _inlineRoute,
-          DateTime.now().difference(t0).inMilliseconds, true,
-          extra: {'kernel': c.kernel, 'open_ms': c.lastOpenMs, 'ready_ms': c.lastReadyMs});
-      if (!mounted || seq != _inlineSeq) {
-        await c.dispose();
-        return;
-      }
-      try {
-        final sec = await PlaybackResume.load(widget.source.key, _vid);
-        if (sec > 3 && c.value.duration.inSeconds > sec + 2) {
-          await c.seekTo(Duration(seconds: sec));
-        }
-      } catch (_) {}
-      await c.play();
-      if (!mounted || seq != _inlineSeq) return;
-      setState(() {
-        _inlineLoading = false;
-        _inlineReady = true;
-        _inlinePlaying = true;
-      });
-      if (widget.source.key == 'av') {
-        final cues = await MediaHubApi.instance.avSubtitles(_vid);
-        if (mounted && seq == _inlineSeq) _subCues = cues;
-      }
+      info = await MediaHubApi.instance.playInfo(widget.source.key, _vid, ep: targetEp, epid: lineId,
+          forceProxy: manual == 'proxy', forceDirect: manual == 'direct');
     } catch (_) {
-      MediaHubApi.instance.reportRoute(widget.source.key, 'video', _inlineRoute,
-          DateTime.now().difference(t0).inMilliseconds, false);
-      try {
-        c.removeListener(_onInlineTick);
-        await c.dispose();
-      } catch (_) {}
-      if (_inlineCtrl == c) _inlineCtrl = null;
-      if (mounted && seq == _inlineSeq) {
-        setState(() {
-          _inlineLoading = false;
-          _inlineError = true;
-        });
+      info = PlayInfo(MediaHubApi.playUrl(widget.source.key, _vid, ep: targetEp), const {}, 'proxy');
+    }
+    if (!mounted) return;
+    MediaHubApi.instance.reportRoute(widget.source.key, 'video', info.route,
+        DateTime.now().difference(t0).inMilliseconds, true, extra: {'page': 'detail_launch'});
+    // v4.2: 详情页点击播放直接进入竖屏全屏 PlayerPage，不再内联播放
+    final res = await Navigator.of(context).push<dynamic>(fadeScaleRoute(PlayerPage(
+      url: info.url,
+      title: d.title,
+      sourceName: widget.source.name,
+      src: widget.source.key,
+      id: _vid,
+      headers: info.headers,
+      route: info.route,
+      initialEp: targetEp,
+      episodes: d.eps,
+      doneEps: _doneEps,
+    )));
+    if (!mounted) return;
+    // v4.3: 记住播放器里切到的集（_curEp），播完连播开启时自动续播下一集
+    if (res is Map) {
+      final ep = int.tryParse('${res['ep'] ?? ''}') ?? _curEp;
+      if (ep != _curEp && mounted) setState(() => _curEp = ep);
+      final completed = res['completed'] == true;
+      final advanced = res['advanced'] == true;
+      if (completed && !advanced && PlaybackSettings.autoNext) {
+        await PlaybackSettings.ensureLoaded();
+        if (PlaybackSettings.autoNext) {
+          final next = DetailPage.nextEpAfter(d.eps, ep);
+          if (next != null && mounted) await _play(ep: next);
+        }
       }
     }
   }
 
-  Future<void> _resetInlineRoute() async {
-    await RoutePrefs.setManualVideo(widget.source.key, null);
-    _routeManual = null;
-    if (!mounted) return;
-    final ep = _inlineEp;
-    await _disposeInline();
-    if (mounted) setState(() { _inlineEp = 0; _inlineReady = false; _inlineLoading = false; _cueText = null; });
-    if (ep > 0) await _play(ep: ep);
-  }
-
-  Future<void> _toggleInlineRoute() async {
-    if (_inlineRoute != 'direct' && _inlineRoute != 'proxy') return;
-    final target = _inlineRoute == 'direct' ? 'proxy' : 'direct';
-    await RoutePrefs.setManualVideo(widget.source.key, target);
-    _routeManual = target;
-    if (!mounted) return;
-    final ep = _inlineEp;
-    final c = _inlineCtrl;
-    if (c != null && c.value.isInitialized && c.value.position.inSeconds > 0) {
-      PlaybackResume.save(widget.source.key, _vid, c.value.position, force: true);
-    }
-    await _disposeInline();
-    if (mounted) setState(() { _inlineEp = 0; _inlineReady = false; _inlineLoading = false; _cueText = null; });
-    if (ep > 0) await _play(ep: ep);
-  }
-
-  Future<void> _openFullscreen() async {
-    final d = _detail;
-    if (d == null || _inlineEp == 0) return;
-    final c = _inlineCtrl;
-    final wasPlaying = c?.value.isPlaying ?? false;
-    final startPos = c?.value.position ?? Duration.zero;
-    final routeBefore = _inlineRoute;
-    await c?.pause();
-    c?.removeListener(_onInlineTick);
-    if (!mounted) return;
-    final res = await Navigator.of(context).push(fadeScaleRoute(PlayerPage(
-        url: _inlineUrl.isNotEmpty ? _inlineUrl : MediaHubApi.playUrl(widget.source.key, _vid, ep: _inlineEp),
-        title: d.title,
-        sourceName: widget.source.name,
-        src: widget.source.key,
-        id: _vid,
-        headers: _inlineHeaders,
-        route: _inlineRoute,
-        initialPosition: startPos,
-        initialEp: _inlineEp > 0 ? _inlineEp : 1,
-        episodes: d.eps,
-        doneEps: _doneEps,
-        controller: c != null && c.value.isInitialized ? c : null,
-      )));
-    if (!mounted) return;
-    final manualAfter = RoutePrefs.videoSync(widget.source.key);
-    final routeAfter = (res is Map && res['route'] != null)
-        ? '${res['route']}'
-        : (manualAfter != null && manualAfter != routeBefore ? manualAfter : routeBefore);
-    if (manualAfter != null) _routeManual = manualAfter;
-    if (routeAfter != routeBefore) {
-      // 全屏里切了线路：内联播放器用新线路重建
-      await _disposeInline();
-      final ep = _inlineEp;
-      if (mounted) setState(() { _inlineEp = 0; _inlineReady = false; _inlineLoading = false; _cueText = null; });
-      if (ep > 0) await _play(ep: ep);
-      return;
-    }
-    final cur = _inlineCtrl;
-    if (cur != null) {
-      cur.addListener(_onInlineTick);
-      try {
-        final sec = await PlaybackResume.load(widget.source.key, _vid);
-        if (cur.value.isInitialized && sec > 3 && cur.value.duration.inSeconds > sec + 2) {
-          await cur.seekTo(Duration(seconds: sec));
-        }
-      } catch (_) {}
-      if (wasPlaying) await cur.play();
-      if (mounted) setState(() { _inlinePlaying = cur.value.isPlaying; });
-    }
+  /// 归档补缺重试成功后静默刷新详情（不显示整页 loading）。
+  Future<void> _refreshDetailQuiet() async {
+    try {
+      final d = await MediaHubApi.instance.detail(widget.source.key, widget.item.id);
+      if (mounted && (d.title.isNotEmpty || d.archive.isNotEmpty)) setState(() => _detail = d);
+    } catch (_) {}
   }
 
   @override
@@ -477,158 +286,32 @@ class _DetailPageState extends State<DetailPage> {
                                   fit: StackFit.expand,
                                   children: [
                                     Container(color: const Color(0xFF153A37)),
-                                    if (_inlineEp == 0) ...[
-                                      if (cover.isNotEmpty) PrivacyBlur(child: RouteImage(src: widget.source.key, url: cover, fit: BoxFit.cover, errorWidget: const SizedBox.shrink())),
-                                      Container(color: Colors.black.withValues(alpha: .16)),
-                                      Center(
-                                        child: InkWell(
-                                          onTap: () => _play(),
-                                          child: Container(
-                                            width: 54,
-                                            height: 54,
-                                            decoration: const BoxDecoration(color: Color(0xE6FFFFFF), shape: BoxShape.circle),
-                                            child: const Icon(Icons.play_arrow_rounded, size: 32, color: AppColors.brand),
-                                          ),
+                                    if (cover.isNotEmpty)
+                                      PrivacyBlur(child: RouteImage(src: widget.source.key, url: cover, fit: BoxFit.cover, errorWidget: const SizedBox.shrink())),
+                                    Container(color: Colors.black.withValues(alpha: .16)),
+                                    Center(
+                                      child: InkWell(
+                                        onTap: () => _play(ep: _curEp),
+                                        child: Container(
+                                          width: 54,
+                                          height: 54,
+                                          decoration: const BoxDecoration(color: Color(0xE6FFFFFF), shape: BoxShape.circle),
+                                          child: const Icon(Icons.play_arrow_rounded, size: 32, color: AppColors.brand),
                                         ),
                                       ),
-                                      const Positioned(
-                                        left: 10,
-                                        bottom: 10,
-                                        child: BadgePill('可播放'),
-                                      ),
-                                    ] else ...[
-                                      if (_inlineReady && _inlineCtrl != null)
-                                        Center(
-                                          child: AspectRatio(
-                                            aspectRatio: _inlineCtrl!.value.aspectRatio > 0 ? _inlineCtrl!.value.aspectRatio : 16 / 9,
-                                            child: PrivacyVideo(
-                                              sigma: 12,
-                                              fallback: cover.isNotEmpty ? RouteImage(src: widget.source.key, url: cover, fit: BoxFit.cover, errorWidget: const SizedBox.shrink()) : null,
-                                              child: _inlineCtrl!.buildVideo(),
-                                            ),
-                                          ),
-                                        ),
-                                      if (_inlineLoading)
-                                        const Center(child: CupertinoActivityIndicator(radius: 16, color: Colors.white)),
-                                      if (_inlineError)
-                                        Center(
-                                          child: Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              const Text('播放失败', style: TextStyle(color: Colors.white70, fontSize: 12)),
-                                              const SizedBox(height: 6),
-                                              Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  CupertinoButton(
-                                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                                                    color: AppColors.brand,
-                                                    onPressed: () => _play(ep: _inlineEp),
-                                                    child: const Text('重试', style: TextStyle(fontSize: 11)),
-                                                  ),
-                                                  const SizedBox(width: 8),
-                                                  CupertinoButton(
-                                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                                                    color: AppColors.brand,
-                                                    onPressed: _openFullscreen,
-                                                    child: const Text('全屏播放', style: TextStyle(fontSize: 11)),
-                                                  ),
-                                                ],
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      if (_inlineReady && !_inlinePlaying)
-                                        Center(
-                                          child: InkWell(
-                                            onTap: () => _play(ep: _inlineEp),
-                                            child: Container(
-                                              width: 48,
-                                              height: 48,
-                                              decoration: const BoxDecoration(color: Color(0x99000000), shape: BoxShape.circle),
-                                              child: const Icon(Icons.play_arrow_rounded, size: 30, color: Colors.white),
-                                            ),
-                                          ),
-                                        ),
-                                      if ((_cueText ?? '').isNotEmpty)
-                                        Positioned(
-                                          left: 12,
-                                          right: 12,
-                                          bottom: 34,
-                                          child: IgnorePointer(
-                                            child: Center(
-                                              child: Container(
-                                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                                decoration: BoxDecoration(color: const Color(0xB3000000), borderRadius: BorderRadius.circular(7)),
-                                                child: Text(
-                                                  _cueText ?? '',
-                                                  textAlign: TextAlign.center,
-                                                  style: const TextStyle(color: Colors.white, fontSize: 13, height: 1.3, fontWeight: FontWeight.w500),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      Positioned(
-                                        right: 48,
-                                        top: 8,
-                                        child: GestureDetector(
-                                          behavior: HitTestBehavior.opaque,
-                                          onTap: (_inlineRoute == 'direct' || _inlineRoute == 'proxy') ? _toggleInlineRoute : null,
-                                          onLongPress: _resetInlineRoute,
-                                          child: Container(
-                                            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                                            alignment: Alignment.center,
-                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                            decoration: BoxDecoration(color: const Color(0xAA000000), borderRadius: BorderRadius.circular(10)),
-                                            child: Row(mainAxisSize: MainAxisSize.min, children: [
-                                              Text(_inlineRoute == 'local' ? '本地' : (_inlineRoute == 'proxy' ? '代理' : 'CDN'), style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600)),
-                                              if (_inlineRoute == 'direct' || _inlineRoute == 'proxy') ...[
-                                                const SizedBox(width: 3),
-                                                const Icon(Icons.swap_horiz_rounded, color: Colors.white70, size: 11),
-                                              ],
-                                            ]),
-                                          ),
-                                        ),
-                                      ),
-                                      Positioned(
-                                        right: 8,
-                                        top: 8,
-                                        child: InkWell(
-                                          onTap: _openFullscreen,
-                                          customBorder: const CircleBorder(),
-                                          child: Container(
-                                            width: 34,
-                                            height: 34,
-                                            decoration: const BoxDecoration(color: Color(0x77000000), shape: BoxShape.circle),
-                                            child: const Icon(Icons.fullscreen_rounded, size: 20, color: Colors.white),
-                                          ),
-                                        ),
-                                      ),
-                                      Positioned(
-                                        left: 8,
-                                        top: 8,
-                                        child: InkWell(
-                                          onTap: () async {
-                                            await _disposeInline();
-                                            if (mounted) setState(() { _inlineEp = 0; _inlineReady = false; _inlineLoading = false; _inlineError = false; _cueText = null; });
-                                          },
-                                          customBorder: const CircleBorder(),
-                                          child: Container(
-                                            width: 34,
-                                            height: 34,
-                                            decoration: const BoxDecoration(color: Color(0x77000000), shape: BoxShape.circle),
-                                            child: const Icon(Icons.close_rounded, size: 19, color: Colors.white),
-                                          ),
-                                        ),
-                                      ),
-                                    ],
+                                    ),
+                                    const Positioned(
+                                      left: 10,
+                                      bottom: 10,
+                                      child: BadgePill('可播放'),
+                                    ),
                                   ],
                                 ),
                               ),
                             ),
                             const SizedBox(height: 14),
                             PrivacyBlur(child: Text(d.title, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700, height: 1.35))),
+                            if (d.archive.isNotEmpty) ArchiveStatusBar(archive: d.archive, onRetried: (_) => _refreshDetailQuiet()),
                             if (d.author.isNotEmpty) ...[
                               const SizedBox(height: 7),
                               Row(
@@ -695,23 +378,16 @@ class _DetailPageState extends State<DetailPage> {
                               children: [
                                 Expanded(
                                   child: FilledButton.icon(
-                                    onPressed: () async {
-                                      final c = _inlineCtrl;
-                                      if (c != null && c.value.isInitialized) {
-                                        if (c.value.isPlaying) { await c.pause(); } else { await c.play(); }
-                                      } else {
-                                        await _play(ep: _inlineEp > 0 ? _inlineEp : 1);
-                                      }
-                                    },
+                                    onPressed: () => _play(ep: _curEp),
                                     style: FilledButton.styleFrom(
                                       backgroundColor: AppColors.brand,
                                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                                       minimumSize: const Size(0, 44),
                                     ),
-                                    icon: Icon(_inlinePlaying ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 18),
-                                    label: Text(
-                                      _inlineCtrl?.value.isInitialized == true ? (_inlinePlaying ? '暂停' : '继续播放') : '立即播放',
-                                      style: const TextStyle(fontWeight: FontWeight.w600),
+                                    icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                                    label: const Text(
+                                      '立即播放',
+                                      style: TextStyle(fontWeight: FontWeight.w600),
                                     ),
                                   ),
                                 ),
@@ -754,15 +430,9 @@ class _DetailPageState extends State<DetailPage> {
                                 children: [
                                   for (var i = 0; i < d.lines.length; i++)
                                     InkWell(
-                                      onTap: () async {
+                                      onTap: () {
                                         if (_lineIdx == i) return;
                                         setState(() => _lineIdx = i);
-                                        if (_inlineEp > 0) {
-                                          final keepEp = _inlineEp;
-                                          await _disposeInline();
-                                          if (mounted) setState(() { _inlineEp = 0; _inlineReady = false; _inlineLoading = false; _cueText = null; });
-                                          _play(ep: keepEp);
-                                        }
                                       },
                                       borderRadius: BorderRadius.circular(8),
                                       child: Container(
@@ -845,7 +515,7 @@ class _DetailPageState extends State<DetailPage> {
                                 itemBuilder: (_, i) {
                                   final ep = d.eps[i];
                                   final epNo = ep.ep > 0 ? ep.ep : i + 1;
-                                  final on = epNo == (_inlineEp > 0 ? _inlineEp : 1);
+                                  final on = epNo == _curEp;
                                   final done = _doneEps.contains(epNo);
                                   return InkWell(
                                     borderRadius: BorderRadius.circular(9),
@@ -940,7 +610,7 @@ class _DetailPageState extends State<DetailPage> {
                                             child: RouteImage(
                                               src: widget.source.key,
                                               url: MediaHubApi.imageUrl(u),
-                                              cacheWidth: 400,
+                                              cacheWidth: ImageDecode.cacheWidthForCard((MediaQuery.of(context).size.width - 48) / 2, dpr: MediaQuery.of(context).devicePixelRatio),
                                               fit: BoxFit.cover,
                                             ),
                                           ),

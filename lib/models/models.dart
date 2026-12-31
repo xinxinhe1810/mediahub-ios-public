@@ -157,6 +157,8 @@ class MediaDetail {
   final String authorId;
   final List<Map<String, String>> lines;
   final String error;
+  /// v4.2 归档状态（state/verified/required/missing/archiveId）；旧接口不返回时为空。
+  final Map<String, dynamic> archive;
 
   const MediaDetail({
     required this.id,
@@ -174,6 +176,7 @@ class MediaDetail {
     this.authorId = '',
     this.lines = const [],
     this.error = '',
+    this.archive = const {},
   });
 
   factory MediaDetail.fromJson(Map<String, dynamic> j) {
@@ -241,6 +244,9 @@ class MediaDetail {
       authorId: '${j['author_id'] ?? ''}',
       lines: lines,
       error: '${j['error'] ?? ''}',
+      archive: j['archive'] is Map
+          ? (j['archive'] as Map).map((k, v) => MapEntry('$k', v))
+          : const {},
     );
   }
 }

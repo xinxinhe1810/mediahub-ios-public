@@ -1,8 +1,11 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 import '../api/mediahub_api.dart';
+import '../app_info.dart';
+import '../services/cache_cleaner.dart';
 import '../state/privacy.dart';
 import '../state/server_config.dart';
 import '../theme/tokens.dart';
@@ -21,6 +24,62 @@ class ProfilePage extends StatefulWidget {
 }
 
 class _ProfilePageState extends State<ProfilePage> {
+  bool _clearing = false;
+  int _cacheBytes = -1;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCacheUsage();
+  }
+
+  Future<void> _loadCacheUsage() async {
+    final u = await CacheCleaner.usage();
+    if (mounted) setState(() => _cacheBytes = u.imageBytes + u.videoBytes);
+  }
+
+  Future<void> _copyDiagnostics() async {
+    await Clipboard.setData(ClipboardData(text: AppInfo.diagnostics(MediaHubApi.baseUrl)));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('已复制版本与后端信息'),
+      behavior: SnackBarBehavior.floating,
+      duration: Duration(milliseconds: 1200),
+    ));
+  }
+
+  /// 清除 App 内图片/视频缓存（不动 NAS 与后端）。
+  Future<void> _clearCache() async {
+    if (_clearing) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('清除图片/视频缓存', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+        content: const Text(
+          '仅清理本机 App 内的图片缓存、HLS 视频分片缓存与播放地址解析缓存，不会删除 NAS 上的文件或后端记录。',
+          style: TextStyle(fontSize: 12, height: 1.5),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('立即清除')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _clearing = true);
+    final freed = await CacheCleaner.clearAll();
+    if (!mounted) return;
+    setState(() {
+      _clearing = false;
+      _cacheBytes = 0;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text('已清除缓存 ${CacheCleaner.formatBytes(freed)}（仅本机）'),
+      behavior: SnackBarBehavior.floating,
+      duration: const Duration(milliseconds: 1600),
+    ));
+  }
+
   void _openServerSettings() async {
     final changed = await Navigator.of(context).push<bool>(
       CupertinoPageRoute(builder: (_) => const ServerSettingsPage()),
@@ -77,9 +136,16 @@ class _ProfilePageState extends State<ProfilePage> {
             ),
           ]),
           const SizedBox(height: 12),
+          _card('关于与诊断（长按复制）', [
+            _row(Icons.info_outline_rounded, 'App 版本', AppInfo.versionLabel, onLongPress: _copyDiagnostics),
+            _row(Icons.dns_outlined, '后端地址', MediaHubApi.baseUrl, onLongPress: _copyDiagnostics),
+            _row(Icons.commit_rounded, 'Git / 构建', AppInfo.buildLabel, onLongPress: _copyDiagnostics),
+          ]),
+          const SizedBox(height: 12),
           _card('服务', [
             _row(Icons.dns_outlined, 'MediaHub API', MediaHubApi.baseUrl, onTap: _openServerSettings),
             _row(Icons.photo_library_outlined, '图片缓存', '跟随 NAS 图片代理'),
+            _row(Icons.cleaning_services_outlined, '清除图片/视频缓存', _clearing ? '清理中…' : (_cacheBytes >= 0 ? CacheCleaner.formatBytes(_cacheBytes) : '仅清本机缓存'), onTap: _clearing ? null : _clearCache),
           ]),
           const SizedBox(height: 12),
           _card('管理与记录', [
@@ -124,9 +190,10 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
-  Widget _row(IconData icon, String label, String value, {VoidCallback? onTap, Widget? trailing}) {
+  Widget _row(IconData icon, String label, String value, {VoidCallback? onTap, VoidCallback? onLongPress, Widget? trailing}) {
     return InkWell(
       onTap: onTap,
+      onLongPress: onLongPress,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: const BoxDecoration(border: Border(top: BorderSide(color: Color(0xFFF0F4F2)))),

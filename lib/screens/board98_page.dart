@@ -10,6 +10,7 @@ import '../widgets/privacy_eye.dart';
 import 'author_gallery_pages.dart';
 import 'image_viewer_page.dart';
 import 'player_page.dart';
+import 'source_workspace.dart';
 
 class Board98Page extends StatefulWidget {
   final VoidCallback? onOpenSwitcher;
@@ -143,7 +144,17 @@ class _Board98PageState extends State<Board98Page> {
               ),
             ),
             Expanded(
-              child: _loading && _items.isEmpty
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onHorizontalDragEnd: (d) {
+                  final v = d.primaryVelocity ?? 0;
+                  final cur = _boards.indexWhere((b) => (int.tryParse('${b['fid']}') ?? 0) == _fid);
+                  final next = sourceTabSwipeTarget(_boards.length, cur, v);
+                  if (next < 0) return;
+                  final fid = int.tryParse('${_boards[next]['fid']}') ?? 0;
+                  if (fid != 0) _load(reset: true, fid: fid);
+                },
+                child: _loading && _items.isEmpty
                   ? const Center(child: CupertinoActivityIndicator())
                   : _items.isEmpty
                       ? const Center(child: Text('这个板块暂时没有内容', style: TextStyle(color: AppColors.text3, fontSize: 12)))
@@ -216,6 +227,7 @@ class _Board98PageState extends State<Board98Page> {
                             },
                           ),
                         ),
+              ),
             ),
           ],
         ),

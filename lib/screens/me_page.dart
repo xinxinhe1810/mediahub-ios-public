@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../api/mediahub_api.dart';
 import '../data/sources.dart';
 import '../models/models.dart';
+import '../services/image_decode.dart';
 import '../theme/tokens.dart';
 import '../widgets/privacy_eye.dart';
 import 'author_gallery_pages.dart';
@@ -106,9 +107,8 @@ class _MePageState extends State<MePage> {
       }
     }
     if (it.src == '98t') {
-      final tid = int.tryParse(it.id) ?? 0;
-      if (tid > 0) {
-        Navigator.of(context).push(CupertinoPageRoute(builder: (_) => Board98ThreadPage(tid: tid, title: it.title)));
+      if (it.id.isNotEmpty) {
+        Navigator.of(context).push(CupertinoPageRoute(builder: (_) => Thread98Page(tid: it.id, title: it.title)));
         return;
       }
     }
@@ -239,7 +239,7 @@ class _MePageState extends State<MePage> {
                                                   child: Image.network(
                                                     img,
                                                     fit: BoxFit.cover,
-                                                    cacheWidth: 360,
+                                                    cacheWidth: ImageDecode.cacheWidthForCard((MediaQuery.of(context).size.width - 40) / 2, dpr: MediaQuery.of(context).devicePixelRatio),
                                                     loadingBuilder: (_, child, progress) => progress == null ? child : const Center(child: CupertinoActivityIndicator(radius: 9)),
                                                     errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                                                   ),

@@ -346,20 +346,34 @@ class LocalHlsProxy {
     }
   }
 
+  /// 播放前探测（v4.2）：后端已补齐 /api/ls/play、/api/av/stream、/api/gal/vstream 的 HEAD，
+  /// 统一用 HEAD 探测可达性与文件长度/类型，绝不再用 GET 拉正文。
+  Future<int?> headProbe(String url, Map<String, String> headers, {Duration timeout = const Duration(seconds: 3)}) async {
+    try {
+      final req = await _client.openUrl('HEAD', Uri.parse(url)).timeout(timeout);
+      headers.forEach((k, v) {
+        try { req.headers.set(k, v); } catch (_) {}
+      });
+      final resp = await req.close().timeout(timeout);
+      await resp.drain<void>();
+      return resp.statusCode;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 只有 NAS 本地直出流（后端已实现 do_HEAD）才做 HEAD 探测；HLS/在线源仍由播放器自行请求。
+  static bool isHeadProbeCandidate(String url) {
+    final low = url.toLowerCase();
+    return low.contains('/api/ls/play') || low.contains('/api/av/stream') || low.contains('/api/gal/vstream');
+  }
+
   /// 预热：与播放共用同一份代理缓存。m3u8 会按码率挑选子清单并写入前两片/密钥。
   Future<void> warm(String url, Map<String, String> headers, {int maxHeight = defaultMaxHeight}) async {
     try {
       if (!isHls(url)) {
-        // 直链：只取前 64KB 暖 DNS/TLS，不写代理缓存
-        final req = await _client.getUrl(Uri.parse(url)).timeout(const Duration(seconds: 5));
-        headers.forEach((k, v) {
-          try {
-            req.headers.set(k, v);
-          } catch (_) {}
-        });
-        req.headers.set(HttpHeaders.rangeHeader, 'bytes=0-65535');
-        final resp = await req.close().timeout(const Duration(seconds: 6));
-        await resp.drain<void>();
+        // 直链：只做 HEAD 探测（暖 DNS/TLS、确认可达），不再发 GET 拉 64KB
+        await headProbe(url, headers, timeout: const Duration(seconds: 5));
         return;
       }
       await _warmPlaylist(url, headers, maxHeight, 0);

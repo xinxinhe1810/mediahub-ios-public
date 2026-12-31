@@ -123,8 +123,14 @@ void main() {
     var calls = 0;
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((req) async {
-      calls++;
       req.response.headers.contentType = ContentType.json;
+      // v4.2 起首播会先探一次端侧规则（ClientResolver），它不是播放解析请求，不计入 calls
+      if (req.uri.path == '/v4/client-rules') {
+        req.response.write(jsonEncode({'rules': []}));
+        await req.response.close();
+        return;
+      }
+      calls++;
       req.response.write(jsonEncode({
         'url': 'https://cdn.example.test/v.m3u8?token=1',
         'headers': {'Referer': 'https://example.test/'},

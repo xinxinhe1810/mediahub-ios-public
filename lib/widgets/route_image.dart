@@ -7,7 +7,9 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../api/mediahub_api.dart';
 import '../theme/tokens.dart';
 import '../player/webview_image_resolver.dart';
+import '../services/image_decode.dart';
 import '../services/route_prefs.dart';
+import 'disk_image.dart';
 
 /// 图片加载骨架 + 路由 tag（直连 / 代理 / 本地）；直连失败自动带 direct=0 回退代理并改 tag。
 class RouteImage extends StatefulWidget {
@@ -438,12 +440,19 @@ class _RouteImageState extends State<RouteImage> {
     if (_failed) {
       return widget.errorWidget ?? Container(color: AppColors.surface2, child: const Icon(Icons.image_not_supported_outlined, color: AppColors.text3, size: 20));
     }
-    return Image.network(
-      _cur,
-      key: ValueKey(_cur),
-      fit: widget.fit,
-      cacheWidth: widget.cacheWidth,
-      gaplessPlayback: true,
+    return LayoutBuilder(
+      builder: (ctx, constraints) {
+        // 列表图片降分辨率解码（v4.3）：按布局宽度 × DPR 估算 cacheWidth，避免原图解码卡主线程
+        final int? cw = widget.cacheWidth ??
+            (constraints.maxWidth.isFinite && constraints.maxWidth > 0
+                ? ImageDecode.cacheWidthForCard(constraints.maxWidth, dpr: MediaQuery.maybeOf(ctx)?.devicePixelRatio ?? 2.0)
+                : null);
+        return Image(
+          // v4.3: 优先读磁盘 LRU 图片缓存（cacheDir/mh_img），miss 再下载并落盘
+          image: DiskImage(src: widget.src, url: _cur, cacheWidth: cw),
+          key: ValueKey(_cur),
+          fit: widget.fit,
+          gaplessPlayback: true,
       frameBuilder: (_, child, frame, wasSync) {
         if (wasSync || frame != null) {
           _slowTimer?.cancel();
@@ -460,6 +469,8 @@ class _RouteImageState extends State<RouteImage> {
       errorBuilder: (_, __, ___) {
         _onError();
         return _skeleton();
+      },
+        );
       },
     );
   }
