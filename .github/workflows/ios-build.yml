@@ -33,7 +33,10 @@ jobs:
         run: flutter test
 
       - name: Build iOS (no codesign)
-        run: flutter build ios --release --no-codesign
+        run: |
+          flutter build ios --release --no-codesign \
+            --dart-define=GIT_HASH=$(git rev-parse --short HEAD) \
+            --dart-define=BUILD_TIME=$(date -u +%Y%m%d-%H%M)
 
       - name: Package unsigned IPA
         run: |
