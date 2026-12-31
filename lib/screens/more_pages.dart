@@ -2,7 +2,18 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../api/mediahub_api.dart';
+import '../data/sources.dart';
+import '../models/models.dart';
 import '../theme/tokens.dart';
+import 'detail_page.dart';
+
+void _openRowDetail(BuildContext context, String srcKey, String vid, String title) {
+  if (srcKey.isEmpty || vid.isEmpty) return;
+  final raw = srcKey == 't98' ? '98t' : srcKey;
+  final src = findSource(raw) ?? SourceDef(key: raw, name: raw, group: '其他', desc: '', layout: 'poster', ratio: 'video', actions: const [], tabs: const [TabDef('new', '最新')]);
+  final item = MediaItem(id: vid, title: title.isEmpty ? vid : title, cover: '', src: srcKey);
+  Navigator.of(context).push(CupertinoPageRoute(builder: (_) => DetailPage(source: src, item: item)));
+}
 
 class SourcesPage extends StatefulWidget {
   const SourcesPage({super.key});
@@ -251,6 +262,10 @@ class _JobsPageState extends State<JobsPage> {
                                           ],
                                         ),
                                       ),
+                                      TextButton(
+                                        onPressed: () => _openRowDetail(context, '${r['src'] ?? ''}', '${r['vid'] ?? ''}', '${r['title'] ?? ''}'),
+                                        child: const Text('详情', style: TextStyle(fontSize: 11)),
+                                      ),
                                       Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded, color: AppColors.text3),
                                     ],
                                   ),
@@ -398,6 +413,10 @@ class _SubsPageState extends State<SubsPage> {
                               ],
                             ),
                           ),
+                          TextButton(
+                            onPressed: () => _openRowDetail(context, '${s['src'] ?? ''}', '${s['vid'] ?? ''}', '${s['title'] ?? ''}'),
+                            child: const Text('详情', style: TextStyle(fontSize: 11)),
+                          ),
                           IconButton(onPressed: () => _remove(s), icon: const Icon(Icons.delete_outline_rounded, size: 20, color: AppColors.text3)),
                         ],
                       ),
@@ -465,6 +484,10 @@ class _WashPageState extends State<WashPage> {
                             Text('${it['status'] ?? ''} · ${it['pct'] ?? 0}%', style: const TextStyle(fontSize: 11, color: AppColors.text2)),
                           ],
                         ),
+                      ),
+                      TextButton(
+                        onPressed: () => _openRowDetail(context, '${it['src'] ?? 'av'}', '${it['vid'] ?? it['id'] ?? ''}', '${it['title'] ?? '${it['code'] ?? ''}'}'),
+                        child: const Text('详情', style: TextStyle(fontSize: 11)),
                       ),
                       TextButton(
                         onPressed: () async {

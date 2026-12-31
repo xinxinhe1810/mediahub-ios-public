@@ -56,5 +56,8 @@ ThemeData buildAppTheme() {
       bodyColor: AppColors.text,
       displayColor: AppColors.text,
     ),
+    textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(foregroundColor: AppColors.brand)),
+    filledButtonTheme: FilledButtonThemeData(style: FilledButton.styleFrom(backgroundColor: AppColors.brand, foregroundColor: Colors.white)),
+    outlinedButtonTheme: OutlinedButtonThemeData(style: OutlinedButton.styleFrom(foregroundColor: AppColors.brand, side: const BorderSide(color: AppColors.border))),
   );
 }
