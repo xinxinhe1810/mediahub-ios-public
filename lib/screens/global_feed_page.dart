@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/cupertino.dart';
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -649,21 +648,23 @@ class _FeedSlide extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       onDoubleTap: onDoubleTap,
-      child: privacy
-          ? ImageFiltered(
-              imageFilter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-              child: _visual(context, img, c, ready, playing, srcName),
-            )
-          : _visual(context, img, c, ready, playing, srcName),
+      child: _visual(context, img, c, ready, playing, srcName, privacy),
     );
   }
 
-  Widget _visual(BuildContext context, String img, MhVideoController? c, bool ready, bool playing, String srcName) {
+  Widget _visual(BuildContext context, String img, MhVideoController? c, bool ready, bool playing, String srcName, bool privacy) {
     return Stack(
         fit: StackFit.expand,
         children: [
           Container(color: const Color(0xFF0A1412)),
-          if (ready)
+          if (privacy && img.isNotEmpty)
+            PrivacyBlur(
+              sigma: 10,
+              child: Image.network(img, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink()),
+            )
+          else if (privacy)
+            const SizedBox.shrink()
+          else if (ready)
             FittedBox(
               fit: BoxFit.cover,
               clipBehavior: Clip.hardEdge,
@@ -775,7 +776,9 @@ class _FeedSlide extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 8),
-                Text(item.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700, height: 1.35)),
+                privacy
+                    ? PrivacyBlur(sigma: 8, child: Text(item.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700, height: 1.35)))
+                    : Text(item.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700, height: 1.35)),
                 const SizedBox(height: 8),
                 Text('上滑下一条 · 轻点暂停/继续 · 双击喜欢', style: const TextStyle(color: Colors.white38, fontSize: 10)),
               ],
