@@ -14,9 +14,9 @@ class AppColors {
   static const border = Color(0xFFDDE5E2);
   static const text = Color(0xFF12201C);
   static const text2 = Color(0xFF556661);
-  static const text3 = Color(0xFF84938E);
-  static const danger = Color(0xFFD4554F);
-  static const success = Color(0xFF2F9B6C);
+  static const text3 = Color(0xFF5F716C);
+  static const danger = Color(0xFFC2483F);
+  static const success = Color(0xFF1F7A52);
   static const info = Color(0xFF4C7DF0);
 }
 

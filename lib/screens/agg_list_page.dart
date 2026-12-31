@@ -62,72 +62,129 @@ class _AggListPageState extends State<AggListPage> {
       saved = sp.getStringList(_filterPrefKey) ?? <String>[];
     } catch (_) {}
     if (!mounted) return;
+    final valid = <String>{};
+    for (final s in cat) for (final t in ((s['tabs'] is List) ? s['tabs'] as List : const [])) { if (t is Map) valid.add('${s['src']}:${t['key']}'); }
+    saved = saved.where(valid.contains).toList();
     setState(() { _catalog = cat; _filters = saved; _filtersReady = true; });
     _load(reset: true);
   }
 
   Future<void> _openFilters() async {
     var temp = List<String>.from(_filters);
+    var fq = '';
+    final expanded = <String>{};
+    for (final f in temp) { final i = f.indexOf(':'); if (i > 0) expanded.add(f.substring(0, i)); }
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(builder: (ctx, setSheet) {
+        final q = fq.trim().toLowerCase();
+        final rows = <Map<String, dynamic>>[];
+        for (final raw in _catalog) {
+          final s = Map<String, dynamic>.from(raw);
+          final tabs = ((s['tabs'] is List) ? s['tabs'] as List : const []).whereType<Map>().map((t) => Map<String, dynamic>.from(t)).toList();
+          final hay = '${s['name'] ?? ''} ${s['src'] ?? ''} ${tabs.map((t) => '${t['label'] ?? ''} ${t['key'] ?? ''}').join(' ')}'.toLowerCase();
+          if (q.isEmpty || hay.contains(q)) rows.add({...s, 'tabs': tabs});
+        }
         return SafeArea(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(children: [
-                  const Text('按来源分类筛选', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-                  const Spacer(),
-                  TextButton(onPressed: () { setSheet(() => temp.clear()); }, child: const Text('清空')),
-                  TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('收起')),
-                ]),
-                Flexible(
-                  child: ListView(
-                    shrinkWrap: true,
-                    children: [
-                      for (final s in _catalog) ...[
-                        Padding(
-                          padding: const EdgeInsets.only(top: 8, bottom: 4),
-                          child: Text('${s['name'] ?? s['src']}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
-                        ),
-                        for (final t in ((s['tabs'] is List) ? s['tabs'] as List : const []))
-                          if (t is Map)
-                            CheckboxListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              value: temp.contains('${s['src']}:${t['key']}'),
-                              title: Text('${t['label'] ?? t['key']}', style: const TextStyle(fontSize: 12)),
-                              onChanged: (v) {
-                                final k = '${s['src']}:${t['key']}';
-                                setSheet(() { if (v == true) { if (!temp.contains(k)) temp.add(k); } else { temp.remove(k); } });
-                              },
-                            ),
+            padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+            child: SizedBox(
+              height: MediaQuery.of(ctx).size.height * 0.86,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+                    child: Row(children: [
+                      const Text('筛选', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                      const Spacer(),
+                      TextButton(onPressed: () { setSheet(() => temp.clear()); }, child: const Text('清空')),
+                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
+                    ]),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: TextField(
+                      onChanged: (v) => setSheet(() => fq = v),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        hintText: '搜索来源或分类',
+                        prefixIcon: const Icon(Icons.search, size: 18),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Expanded(
+                    child: ListView(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      children: [
+                        for (final s in rows) ...[
+                          Builder(builder: (_) {
+                            final src = '${s['src']}';
+                            final tabs = s['tabs'] as List;
+                            final sel = tabs.where((t) => temp.contains('$src:${t['key']}')).length;
+                            final open = q.isNotEmpty || expanded.contains(src);
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                InkWell(
+                                  onTap: () => setSheet(() { if (expanded.contains(src)) { expanded.remove(src); } else { expanded.add(src); } }),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
+                                    child: Row(children: [
+                                      Expanded(child: Text('${s['name'] ?? src}', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600))),
+                                      Text('$sel/${tabs.length}', style: const TextStyle(fontSize: 11, color: AppColors.text3)),
+                                      const SizedBox(width: 6),
+                                      Icon(open ? Icons.expand_more : Icons.chevron_right, size: 20, color: AppColors.text3),
+                                    ]),
+                                  ),
+                                ),
+                                if (open)
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    children: [
+                                      for (final t in tabs)
+                                        FilterChip(
+                                          label: Text('${t['label'] ?? t['key']}', style: const TextStyle(fontSize: 11)),
+                                          selected: temp.contains('$src:${t['key']}'),
+                                          onSelected: (v) => setSheet(() {
+                                            final k = '$src:${t['key']}';
+                                            if (v) { if (!temp.contains(k)) temp.add(k); } else { temp.remove(k); }
+                                          }),
+                                        ),
+                                    ],
+                                  ),
+                              ],
+                            );
+                          }),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 8),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    style: FilledButton.styleFrom(backgroundColor: AppColors.brand),
-                    onPressed: () async {
-                      Navigator.pop(ctx);
-                      setState(() { _filters = temp; _srcFilter = null; });
-                      try {
-                        final sp = await SharedPreferences.getInstance();
-                        if (temp.isEmpty) { await sp.remove(_filterPrefKey); } else { await sp.setStringList(_filterPrefKey, temp); }
-                      } catch (_) {}
-                      _load(reset: true);
-                    },
-                    child: const Text('应用筛选'),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(backgroundColor: AppColors.brand, minimumSize: const Size.fromHeight(44)),
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          setState(() { _filters = temp; _srcFilter = null; });
+                          try {
+                            final sp = await SharedPreferences.getInstance();
+                            if (temp.isEmpty) { await sp.remove(_filterPrefKey); } else { await sp.setStringList(_filterPrefKey, temp); }
+                          } catch (_) {}
+                          _load(reset: true);
+                        },
+                        child: Text(temp.isEmpty ? '显示全部内容' : '应用（${temp.length}）'),
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         );
@@ -239,7 +296,7 @@ class _AggListPageState extends State<AggListPage> {
                       children: [
                         Text(_title, style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w700, letterSpacing: .2)),
                         const SizedBox(height: 3),
-                        Text(_sub, style: const TextStyle(fontSize: 10, color: AppColors.text3)),
+                        Text(_sub, style: const TextStyle(fontSize: 11, color: AppColors.text3)),
                       ],
                     ),
                   ),
@@ -255,7 +312,7 @@ class _AggListPageState extends State<AggListPage> {
                   IconButton(
                     onPressed: widget.onSearch,
                     tooltip: '搜索',
-                    icon: const Icon(Icons.search_rounded, size: 22, color: AppColors.text2),
+                    icon: const Icon(Icons.search, size: 22, color: AppColors.text2),
                   ),
                 ],
               ),
@@ -295,7 +352,6 @@ class _AggListPageState extends State<AggListPage> {
                 ),
                 if (_filters.isNotEmpty) ...[
                   const SizedBox(width: 8),
-                  TextButton(onPressed: () async { setState(() { _filters = []; _srcFilter = null; }); try { final sp = await SharedPreferences.getInstance(); await sp.remove(_filterPrefKey); } catch (_) {} _load(reset: true); }, child: const Text('清空', style: TextStyle(fontSize: 11))),
                 ],
               ]),
             ),
@@ -318,7 +374,7 @@ class _AggListPageState extends State<AggListPage> {
                       }
                     }
                     return InputChip(
-                      label: Text(label, style: const TextStyle(fontSize: 10)),
+                      label: Text(label, style: const TextStyle(fontSize: 11)),
                       onDeleted: () async {
                         setState(() { _filters = List<String>.from(_filters)..remove(k); _srcFilter = null; });
                         try { final sp = await SharedPreferences.getInstance(); await sp.setStringList(_filterPrefKey, _filters); } catch (_) {}

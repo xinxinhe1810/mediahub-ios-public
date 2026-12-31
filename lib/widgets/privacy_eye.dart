@@ -24,11 +24,11 @@ class PrivacyEyeButton extends StatelessWidget {
             customBorder: const CircleBorder(),
             onTap: () => Privacy.toggle(!priv),
             child: Container(
-              width: 36,
-              height: 36,
+              width: 44,
+              height: 44,
               decoration: BoxDecoration(color: bg, shape: BoxShape.circle, border: Border.all(color: border)),
               child: Icon(
-                priv ? Icons.visibility_off_rounded : Icons.visibility_rounded,
+                priv ? Icons.visibility_off_outlined : Icons.visibility_outlined,
                 size: 19,
                 color: priv ? (dark ? Colors.white : AppColors.brand) : fg,
               ),

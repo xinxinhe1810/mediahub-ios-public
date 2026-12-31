@@ -55,7 +55,7 @@ class BadgePill extends StatelessWidget {
       child: Text(
         text,
         style: TextStyle(
-          fontSize: 9,
+          fontSize: 11,
           fontWeight: FontWeight.w700,
           height: 1,
           color: _fg(),
@@ -136,7 +136,7 @@ class MediaCard extends StatelessWidget {
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
                       decoration: BoxDecoration(color: const Color(0xA6000000), borderRadius: BorderRadius.circular(5)),
-                      child: Text(sourceLabel(src), style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.w600)),
+                      child: Text(sourceLabel(src), style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600)),
                     ),
                   ),
                   if (item.corner.isNotEmpty)
@@ -151,7 +151,7 @@ class MediaCard extends StatelessWidget {
                         ),
                         child: Text(
                           item.corner,
-                          style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.w600),
+                          style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
                         ),
                       ),
                     ),
@@ -172,7 +172,7 @@ class MediaCard extends StatelessWidget {
               item.author.isNotEmpty ? item.author : '热度 ${item.score}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 10, color: AppColors.text3),
+              style: const TextStyle(fontSize: 11, color: AppColors.text3),
             ),
           ],
         ],

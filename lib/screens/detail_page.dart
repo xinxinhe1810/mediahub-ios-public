@@ -31,6 +31,7 @@ class DetailPage extends StatefulWidget {
 }
 
 class _DetailPageState extends State<DetailPage> {
+  bool _epOpen = false;
   MediaDetail? _detail;
   List<MediaItem> _related = const [];
   bool _loading = true;
@@ -743,48 +744,69 @@ class _DetailPageState extends State<DetailPage> {
                                 ],
                               ),
                               const SizedBox(height: 9),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
-                                  for (var i = 0; i < d.eps.length; i++)
-                                    InkWell(
-                                      borderRadius: BorderRadius.circular(9),
-                                      onTap: () => _play(ep: d.eps[i].ep > 0 ? d.eps[i].ep : i + 1),
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                        decoration: BoxDecoration(
-                                          color: (d.eps[i].ep > 0 ? d.eps[i].ep : i + 1) == (_inlineEp > 0 ? _inlineEp : 1) ? AppColors.brand : Colors.white,
-                                          borderRadius: BorderRadius.circular(9),
-                                          border: Border.all(color: (d.eps[i].ep > 0 ? d.eps[i].ep : i + 1) == (_inlineEp > 0 ? _inlineEp : 1) ? AppColors.brand : AppColors.border),
-                                        ),
-                                        child: Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            if (_doneEps.contains(d.eps[i].ep > 0 ? d.eps[i].ep : i + 1)) ...[
-                                              PrivacyBlur(
-                                                child: ClipRRect(
-                                                borderRadius: BorderRadius.circular(6),
-                                                child: Image.network(
-                                                  MediaHubApi.epThumbUrl(widget.source.key, _vid, d.eps[i].ep > 0 ? d.eps[i].ep : i + 1, d.title),
-                                                  width: 92,
-                                                  height: 52,
-                                                  fit: BoxFit.cover,
-                                                  errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                              GridView.builder(
+                                shrinkWrap: true,
+                                physics: const NeverScrollableScrollPhysics(),
+                                itemCount: (_epOpen ? d.eps.length : (d.eps.length > 12 ? 12 : d.eps.length)),
+                                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: 4,
+                                  mainAxisExtent: 76,
+                                  mainAxisSpacing: 8,
+                                  crossAxisSpacing: 8,
+                                ),
+                                itemBuilder: (_, i) {
+                                  final ep = d.eps[i];
+                                  final epNo = ep.ep > 0 ? ep.ep : i + 1;
+                                  final on = epNo == (_inlineEp > 0 ? _inlineEp : 1);
+                                  final done = _doneEps.contains(epNo);
+                                  return InkWell(
+                                    borderRadius: BorderRadius.circular(9),
+                                    onTap: () => _play(ep: epNo),
+                                    child: Container(
+                                      padding: const EdgeInsets.all(4),
+                                      decoration: BoxDecoration(
+                                        color: on ? AppColors.brand : Colors.white,
+                                        borderRadius: BorderRadius.circular(9),
+                                        border: Border.all(color: on ? AppColors.brand : AppColors.border),
+                                      ),
+                                      child: Column(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        children: [
+                                          if (done) ...[
+                                            PrivacyBlur(
+                                              child: ClipRRect(
+                                                borderRadius: BorderRadius.circular(5),
+                                                child: AspectRatio(
+                                                  aspectRatio: 16 / 9,
+                                                  child: Image.network(
+                                                    MediaHubApi.epThumbUrl(widget.source.key, _vid, epNo, d.title),
+                                                    width: double.infinity,
+                                                    fit: BoxFit.cover,
+                                                    cacheWidth: 160,
+                                                    errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                                                  ),
                                                 ),
-                                              )),
-                                              const SizedBox(height: 4),
-                                            ],
-                                            Text(
-                                              d.eps[i].title.isNotEmpty ? d.eps[i].title : '第 ${i + 1} 集',
-                                              style: TextStyle(fontSize: 11, color: (d.eps[i].ep > 0 ? d.eps[i].ep : i + 1) == (_inlineEp > 0 ? _inlineEp : 1) ? Colors.white : AppColors.text2, fontWeight: FontWeight.w600),
+                                              ),
                                             ),
+                                            const SizedBox(height: 4),
                                           ],
-                                        ),
+                                          Text(
+                                            ep.title.isNotEmpty ? ep.title : '第 $epNo 集',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(fontSize: 11, color: on ? Colors.white : AppColors.text2, fontWeight: FontWeight.w600),
+                                          ),
+                                        ],
                                       ),
                                     ),
-                                ],
+                                  );
+                                },
                               ),
+                              if (d.eps.length > 12 && !_epOpen)
+                                TextButton(
+                                  onPressed: () => setState(() => _epOpen = true),
+                                  child: Text('展开全部 ${d.eps.length} 集'),
+                                ),
                               const SizedBox(height: 18),
                             ],
                             if (d.imgs.isNotEmpty) ...[
