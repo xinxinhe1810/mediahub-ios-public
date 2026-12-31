@@ -31,6 +31,8 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
   Timer? _hideTimer;
   double _dragDown = 0;
   final Set<int> _origRequested = {};
+  final Set<int> _origReadyIds = {};
+  final Set<int> _origFailedIds = {};
   final Map<int, int> _origAttempt = {};
 
   @override
@@ -57,8 +59,10 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
   }
 
   void _loadOriginal({bool force = false}) {
+    if (_origReadyIds.contains(_index)) return;
     if (_origRequested.contains(_index) && !force) return;
     setState(() {
+      _origFailedIds.remove(_index);
       if (force) {
         _origAttempt[_index] = (_origAttempt[_index] ?? 0) + 1;
       }
@@ -149,7 +153,12 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      _glassTextButton('原图', () => _loadOriginal(force: true)),
+                      _glassTextButton(
+                        _origReadyIds.contains(_index)
+                            ? '原图 ✓'
+                            : (_origRequested.contains(_index) && !_origFailedIds.contains(_index) ? '原图加载中' : '原图'),
+                        () => _loadOriginal(force: true),
+                      ),
                       const SizedBox(width: 6),
                     ],
                   ),
@@ -174,6 +183,13 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
                       Text(
                         _zoom > 1.05 ? '双指缩放中 · 双击恢复后可下滑关闭' : '左右切图 · 双指缩放 · 双击放大/恢复 · 下滑关闭',
                         style: const TextStyle(color: Colors.white38, fontSize: 10),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _origReadyIds.contains(_index)
+                            ? '当前：原图'
+                            : (_origFailedIds.contains(_index) ? '当前：1600 预览（原图加载失败）' : '当前：1600 预览'),
+                        style: const TextStyle(color: Colors.white54, fontSize: 10),
                       ),
                     ],
                   ),
@@ -243,7 +259,27 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
           if ((next - _zoom).abs() > .01) setState(() => _zoom = next);
           if (next > 1.08 && !_origRequested.contains(idx)) _loadOriginal();
         },
-        child: Center(child: PrivacyBlur(sigma: 22, child: _ProgressiveImage(key: ValueKey('img-${idx}-${_origAttempt[idx] ?? 0}'), raw: raw, loadOriginal: _origRequested.contains(idx)))),
+        child: Center(
+          child: PrivacyBlur(
+            sigma: 22,
+            child: _ProgressiveImage(
+              key: ValueKey('img-${idx}-${_origAttempt[idx] ?? 0}'),
+              raw: raw,
+              loadOriginal: _origRequested.contains(idx),
+              onOriginalState: (ok) {
+                if (!mounted) return;
+                setState(() {
+                  if (ok) {
+                    _origReadyIds.add(idx);
+                    _origFailedIds.remove(idx);
+                  } else {
+                    _origFailedIds.add(idx);
+                  }
+                });
+              },
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -281,7 +317,8 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
 class _ProgressiveImage extends StatefulWidget {
   final String raw;
   final bool loadOriginal;
-  const _ProgressiveImage({super.key, required this.raw, this.loadOriginal = false});
+  final ValueChanged<bool>? onOriginalState;
+  const _ProgressiveImage({super.key, required this.raw, this.loadOriginal = false, this.onOriginalState});
 
   @override
   State<_ProgressiveImage> createState() => _ProgressiveImageState();
@@ -299,7 +336,10 @@ class _ProgressiveImageState extends State<_ProgressiveImage> {
     super.initState();
     _thumb = MediaHubApi.proxyImageUrl(MediaHubApi.thumbUrl(widget.raw, w: 1600));
     _orig = MediaHubApi.proxyImageUrl(MediaHubApi.imageUrl(widget.raw));
-    if (_thumb == _orig) _origReady = true;
+    if (_thumb == _orig) {
+      _origReady = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) => widget.onOriginalState?.call(true));
+    }
     if (widget.loadOriginal) _loadOrig();
   }
 
@@ -318,11 +358,14 @@ class _ProgressiveImageState extends State<_ProgressiveImage> {
         context,
         onError: (_, __) {
           if (mounted) setState(() { _origFailed = true; _loading = false; });
+          widget.onOriginalState?.call(false);
         },
       );
       if (mounted) setState(() { _origReady = true; _loading = false; });
+      widget.onOriginalState?.call(true);
     } catch (_) {
       if (mounted) setState(() { _origFailed = true; _loading = false; });
+      widget.onOriginalState?.call(false);
     }
   }
 
