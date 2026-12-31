@@ -600,7 +600,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
                   CupertinoButton(
                     color: AppColors.brand,
                     onPressed: () => _load(reset: true),
-                    child: const Text('重试'),
+                    child: const Text('重试', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
                   ),
                 ],
               ),

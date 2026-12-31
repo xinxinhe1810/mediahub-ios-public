@@ -449,7 +449,7 @@ class _RouteImageState extends State<RouteImage> {
                 : null);
         return Image(
           // v4.3: 优先读磁盘 LRU 图片缓存（cacheDir/mh_img），miss 再下载并落盘
-          image: DiskImage(src: widget.src, url: _cur, cacheWidth: cw),
+          image: ResizeImage(DiskImage(src: widget.src, url: _cur, cacheWidth: cw), width: cw, policy: ResizeImagePolicy.fit),
           key: ValueKey(_cur),
           fit: widget.fit,
           gaplessPlayback: true,

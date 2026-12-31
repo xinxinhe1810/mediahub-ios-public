@@ -35,13 +35,8 @@ class DiskImage extends ImageProvider<DiskImage> {
       throw StateError('DiskImage: failed to load ${key.url}');
     }
     final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-    final w = key.cacheWidth;
-    if (w != null && w > 0) {
-      final desc = await ui.ImageDescriptor.encoded(buffer);
-      final codec = await desc.instantiateCodec(targetWidth: w);
-      desc.dispose();
-      return codec;
-    }
+    // 注意：不要手动 ImageDescriptor.encoded + dispose（在后台解码线程里会与 codec 生命周期竞态，
+    // iOS 上表现为 EXC_BAD_ACCESS/SIGSEGV 闪退）。降分辨率交给 ResizeImage 走引擎标准路径。
     return decode(buffer);
   }
 
