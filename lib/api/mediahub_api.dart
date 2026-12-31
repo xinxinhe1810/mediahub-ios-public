@@ -364,11 +364,26 @@ class MediaHubApi {
   }
 
   /// 打开详情后预取 playInfo（url/headers/route），写入客户端 LRU；失败不影响页面。
-  Future<void> prefetchPlaylist(String src, String id, {int ep = 1}) async {
+  /// v4.6: 支持 epid / 手动线路参数，保证与 PlayerPage 的 playInfo 缓存 key 一致，点播放不重复回源。
+  Future<PlayInfo?> prefetchPlaylist(
+    String src,
+    String id, {
+    int ep = 1,
+    String? epid,
+    bool forceProxy = false,
+    bool forceDirect = false,
+    bool forceClient = false,
+  }) async {
     try {
-      await MediaHubApi.instance.playInfo(src, id, ep: ep);
+      return await MediaHubApi.instance.playInfo(src, id,
+          ep: ep,
+          epid: epid,
+          forceProxy: forceProxy,
+          forceDirect: forceDirect,
+          forceClient: forceClient);
     } catch (_) {
       // 预取失败不传播
+      return null;
     }
   }
 }

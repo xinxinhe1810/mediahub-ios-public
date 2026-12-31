@@ -29,6 +29,11 @@ class GlobalFeedPage extends StatefulWidget {
   static const int prefetchWindow = 3;
   /// 测试注入：替换真实解码控制器（验证切 tab/后台暂停）。
   static MhVideoController Function(String url, Map<String, String> headers)? debugControllerFactory;
+  /// 测试观测：当前存活/历史峰值的「下一条预加载」控制器数（同一时刻最多 1）。
+  @visibleForTesting
+  static int debugPreloadAlive = 0;
+  @visibleForTesting
+  static int debugPreloadPeak = 0;
   const GlobalFeedPage({super.key, this.onOpenSources, this.onSearch, this.active = true});
 
   @override
@@ -52,6 +57,12 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
   final Set<int> _retrying = {};
   final Map<int, int> _retryCount = {};
   int _prefetchGen = 0;
+  // ---- v4.6 下一条真预加载：同一时刻只保留 1 个已初始化的静音控制器 ----
+  int? _preloadIndex;
+  MhVideoController? _preloadController;
+  bool _preloadProxy = false;
+  Future<void>? _preloadInit;
+  int _preloadGen = 0;
   bool _wasPlayingBeforePrivacy = false;
   bool _wasPlayingBeforeHide = false;
   final Map<int, Timer> _noticeTimers = {};
@@ -96,13 +107,14 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
     }
   }
 
-  /// 离开推荐流（进详情/全屏/切 tab/进后台）：暂停全部播放，记录原状态以便按需恢复。
+  /// 离开推荐流（进详情/全屏/切 tab/进后台）：暂停全部播放，释放预加载控制器。
   void _pauseForHidden() {
     final cur = _controllers[_index];
     _wasPlayingBeforeHide = cur?.value.isPlaying ?? false;
     for (final c in _controllers.values) {
       if (c.value.isPlaying) c.pause();
     }
+    _releasePreload();
     if (mounted) setState(() {});
   }
 
@@ -115,6 +127,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
       cur.play();
     }
     _wasPlayingBeforeHide = false;
+    _preloadNext(_index);
     if (mounted) setState(() {});
   }
 
@@ -126,6 +139,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
       for (final c in _controllers.values) {
         if (c.value.isPlaying) c.pause();
       }
+      _releasePreload();
       if (mounted) setState(() {});
     } else {
       final cur = _controllers[_index];
@@ -133,6 +147,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
         cur.play();
       }
       _wasPlayingBeforePrivacy = false;
+      _preloadNext(_index);
       if (mounted) setState(() {});
     }
   }
@@ -141,6 +156,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
     if (_loadingMore || _end) return;
     final seq = ++_seq;
     if (reset) {
+      _releasePreload();
       for (final c in _controllers.values) {
         c.dispose();
       }
@@ -184,6 +200,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
         if (mounted && _items.isNotEmpty) {
           _ensure(_index, play: true);
           _prefetchAround(_index);
+          _preloadNext(_index);
         }
       });
     } catch (_) {
@@ -242,6 +259,105 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
     if (GlobalFeedPage.debugControllerFactory != null) return; // 测试注入时不触网
     // 预热与播放共用同一份代理缓存（LocalHlsProxy 内部按 BANDWIDTH/RESOLUTION 选子清单）
     await LocalHlsProxy.instance.warm(info.url, info.headers);
+  }
+
+  /// v4.6: 下一条真预加载 —— 提前创建并初始化静音控制器（预加载首帧/首片，不自动播）；
+  /// 同一时刻只保留 1 个，其余条目仍只做 playInfo + 首片预热。
+  void _preloadNext(int center) {
+    if (!mounted) return;
+    final target = center + 1;
+    if (target < 0 || target >= _items.length || Privacy.enabled.value) {
+      _releasePreload();
+      return;
+    }
+    // 同一目标已预加载/正在预加载：保持现状，避免 loadMore 回调重复重建
+    if (_preloadIndex == target && _preloadController != null) return;
+    _releasePreload();
+    final gen = _preloadGen;
+    unawaited(_doPreloadNext(target, gen));
+  }
+
+  Future<void> _doPreloadNext(int target, int gen) async {
+    try {
+      final it = _items[target];
+      final manual = RoutePrefs.videoSync(it.src) ?? await RoutePrefs.manualVideo(it.src);
+      if (!mounted || gen != _preloadGen) return;
+      final forceProxy = _preferProxy.contains(target) || manual == 'proxy';
+      final p = await _prepare(target, forceProxy: forceProxy, forceDirect: manual == 'direct');
+      if (!mounted || gen != _preloadGen || p == null) return;
+      final already = _controllers[target];
+      if (already != null && already.value.isInitialized) return;
+      final c = _newController(p.info.url, p.info.headers);
+      _preloadController = c;
+      _preloadIndex = target;
+      _preloadProxy = p.info.route == 'proxy';
+      GlobalFeedPage.debugPreloadAlive++;
+      if (GlobalFeedPage.debugPreloadAlive > GlobalFeedPage.debugPreloadPeak) {
+        GlobalFeedPage.debugPreloadPeak = GlobalFeedPage.debugPreloadAlive;
+      }
+      final fut = () async {
+        try {
+          await c.setMuted(true);
+          if (!c.value.isInitialized) await c.initialize();
+        } catch (_) {}
+      }();
+      _preloadInit = fut;
+      await fut;
+      if (!mounted || !identical(_preloadController, c)) return;
+      if (!c.value.isInitialized || c.value.hasError) {
+        _releasePreload();
+        return;
+      }
+      if (mounted) setState(() {});
+    } catch (_) {}
+  }
+
+  /// 取走当前预加载控制器（轮到它时直接起播）；不在预加载槽或已失效则返回 null。
+  Future<({MhVideoController ctrl, bool proxy})?> _takePreload(int i) async {
+    if (_preloadIndex != i) return null;
+    final c = _preloadController;
+    final proxy = _preloadProxy;
+    final pending = _preloadInit;
+    _preloadController = null;
+    _preloadIndex = null;
+    _preloadInit = null;
+    _preloadGen++;
+    if (c == null) return null;
+    if (GlobalFeedPage.debugPreloadAlive > 0) GlobalFeedPage.debugPreloadAlive--;
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {}
+    }
+    if (!c.value.isInitialized || c.value.hasError) {
+      try {
+        await c.dispose();
+      } catch (_) {}
+      return null;
+    }
+    return (ctrl: c, proxy: proxy);
+  }
+
+  /// 释放预加载控制器（切条/离开/切 tab/后台/蒙眼时调用）。
+  void _releasePreload() {
+    _preloadGen++;
+    final c = _preloadController;
+    final pending = _preloadInit;
+    _preloadController = null;
+    _preloadIndex = null;
+    _preloadInit = null;
+    if (c == null) return;
+    if (GlobalFeedPage.debugPreloadAlive > 0) GlobalFeedPage.debugPreloadAlive--;
+    unawaited(() async {
+      if (pending != null) {
+        try {
+          await pending;
+        } catch (_) {}
+      }
+      try {
+        await c.dispose();
+      } catch (_) {}
+    }());
   }
 
   /// v4.3: playInfo 预取窗 3 —— 优先后面 3 条（当前页 +1/+2/+3），再补前 1 条；并发 2、切页失效。
@@ -367,14 +483,30 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
         final info = p.info;
         final t0 = DateTime.now();
         var route = info.route;
+        final pre = await _takePreload(i);
         try {
-          final res = await _initPlayback(it, p, initialProxy: fp || info.route == 'proxy', manualDirect: forceDirect);
-          created = res.ctrl;
-          route = res.proxy ? 'proxy' : info.route;
-          if (res.proxy) _preferProxy.add(i);
-          await created.setMuted(_muted);
-          MediaHubApi.instance.reportRoute(it.src, 'video', route, DateTime.now().difference(t0).inMilliseconds, true,
-              extra: {'kernel': created.kernel, 'open_ms': created.lastOpenMs, 'ready_ms': created.lastReadyMs});
+          if (pre != null && pre.ctrl.url == info.url) {
+            // v4.6: 轮到预加载好的下一条，直接用它起播（首帧已就绪）
+            created = pre.ctrl;
+            route = pre.proxy ? 'proxy' : info.route;
+            if (pre.proxy) _preferProxy.add(i);
+            await created.setMuted(_muted);
+            MediaHubApi.instance.reportRoute(it.src, 'video', route, DateTime.now().difference(t0).inMilliseconds, true,
+                extra: {'kernel': created.kernel, 'preloaded': 1});
+          } else {
+            if (pre != null) {
+              try {
+                await pre.ctrl.dispose();
+              } catch (_) {}
+            }
+            final res = await _initPlayback(it, p, initialProxy: fp || info.route == 'proxy', manualDirect: forceDirect);
+            created = res.ctrl;
+            route = res.proxy ? 'proxy' : info.route;
+            if (res.proxy) _preferProxy.add(i);
+            await created.setMuted(_muted);
+            MediaHubApi.instance.reportRoute(it.src, 'video', route, DateTime.now().difference(t0).inMilliseconds, true,
+                extra: {'kernel': created.kernel, 'open_ms': created.lastOpenMs, 'ready_ms': created.lastReadyMs});
+          }
         } catch (_) {
           MediaHubApi.instance.reportRoute(it.src, 'video', route, DateTime.now().difference(t0).inMilliseconds, false);
           if (info.route == 'proxy' || manual == 'proxy') rethrow;
@@ -611,8 +743,11 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
     _savePosition(_index);
     _pauseAllExcept(i);
     setState(() => _index = i);
-    _ensure(i, play: true);
     _prefetchAround(i);
+    // 等当前条的 _ensure 先取走预加载控制器，再为新的下一条建立预加载
+    unawaited(_ensure(i, play: true).whenComplete(() {
+      if (mounted && _index == i) _preloadNext(i);
+    }));
     unawaited(_disposeFar(i));
     if (i >= _items.length - 3 && !_end && !_loadingMore) _load();
   }
@@ -630,6 +765,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
           tabs: const [TabDef('new', '最新')],
         );
     _controllers[_index]?.pause();
+    _releasePreload();
     _wasPlayingBeforeHide = true;
     Navigator.of(context)
         .push(CupertinoPageRoute(builder: (_) => DetailPage(source: src, item: it)))
@@ -644,6 +780,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     Privacy.enabled.removeListener(_onPrivacyChanged);
+    _releasePreload();
     for (final i in _controllers.keys) {
       _savePosition(i);
     }

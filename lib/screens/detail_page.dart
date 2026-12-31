@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../player/local_hls_proxy.dart';
 import '../services/route_prefs.dart';
 
 import '../api/mediahub_api.dart';
@@ -28,6 +30,9 @@ class DetailPage extends StatefulWidget {
   final SourceDef source;
   final MediaItem item;
   const DetailPage({super.key, required this.source, required this.item});
+
+  /// 测试注入：替换首片预热实现（用于控制「预加载中 → 就绪」tag 状态变化时机）。
+  static Future<void> Function(PlayInfo info)? debugWarmHook;
 
   /// 下一个逻辑集号（按 eps 顺序，无下一集返回 null）——与播放器连播判定共用。
   static int? nextEpAfter(List<Episode> eps, int cur) {
@@ -67,6 +72,12 @@ class _DetailPageState extends State<DetailPage> {
   bool _followBusy = false;
   int _lineIdx = 0;
 
+  // v4.6: 进入详情即预加载（playInfo + 首片/首两片），视频区右下角临时 tag
+  _PreloadTagState _preloadState = _PreloadTagState.hidden;
+  Timer? _preloadReadyTimer;
+  Timer? _preloadFadeTimer;
+  int _preloadGen = 0;
+
   /// 详情接口有些源（dy/hv/av/local/插件源）不回 id，必须回退到列表条目 id。
   String get _vid {
     final x = _detail;
@@ -82,6 +93,9 @@ class _DetailPageState extends State<DetailPage> {
 
   @override
   void dispose() {
+    _preloadGen++;
+    _preloadReadyTimer?.cancel();
+    _preloadFadeTimer?.cancel();
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
     super.dispose();
@@ -115,9 +129,13 @@ class _DetailPageState extends State<DetailPage> {
         _error = d.title.isEmpty && d.imgs.isEmpty && d.eps.isEmpty;
       });
       if (_error) return;
-      // v4.2: 仅可播放内容预热 m3u8，不对图集/图文/帖子发无效播放请求
+      // v4.6: 可播放内容进页即解析 playInfo + 预热首片/首两片，并展示临时 tag；
+      // 图集/图文/帖子不发无效播放请求、不显示 tag
       if (d.playable) {
-        MediaHubApi.instance.prefetchPlaylist(widget.source.key, _vid);
+        unawaited(_preloadVideo(d));
+      } else {
+        _resetPreloadTag();
+        if (mounted) setState(() {});
       }
       MediaHubApi.instance.tasteState(widget.source.key, _vid).then((v) {
         if (mounted) setState(() => _verdict = v);
@@ -166,7 +184,13 @@ class _DetailPageState extends State<DetailPage> {
     }
     final targetEp = ep > 0 ? ep : 1;
     final lineId = d.lines.isNotEmpty ? (d.lines[_lineIdx.clamp(0, d.lines.length - 1)]['id'] ?? '') : '';
-    setState(() => _curEp = targetEp);
+    // 点播放：隐藏临时 tag，播放器直接复用已缓存的 playInfo / 已预热的首片缓存
+    _preloadReadyTimer?.cancel();
+    _preloadFadeTimer?.cancel();
+    setState(() {
+      _curEp = targetEp;
+      if (_preloadState != _PreloadTagState.hidden) _preloadState = _PreloadTagState.hidden;
+    });
     // v4.4: 立即 push 播放器（loading 骨架在播放器内展示），解析 playInfo 交给 PlayerPage，
     // 不再 await 完再跳转，避免点播放 1~2 秒无反馈。解析失败在播放器内重试/换线路。
     final res = await Navigator.of(context).push<dynamic>(fadeScaleRoute(PlayerPage(
@@ -196,6 +220,61 @@ class _DetailPageState extends State<DetailPage> {
         }
       }
     }
+  }
+
+  /// v4.6: 进详情即预加载 —— 解析 playInfo（与 PlayerPage 同 key：ep/epid/手动线路）并预热首片/首两片。
+  Future<void> _preloadVideo(MediaDetail d) async {
+    final gen = ++_preloadGen;
+    _preloadReadyTimer?.cancel();
+    _preloadFadeTimer?.cancel();
+    if (mounted) setState(() => _preloadState = _PreloadTagState.loading);
+    try {
+      final lineId = d.lines.isNotEmpty
+          ? (d.lines[_lineIdx.clamp(0, d.lines.length - 1)]['id'] ?? '')
+          : '';
+      final manual = RoutePrefs.videoSync(widget.source.key) ?? await RoutePrefs.manualVideo(widget.source.key);
+      if (!mounted || gen != _preloadGen) return;
+      final info = await MediaHubApi.instance.playInfo(
+        widget.source.key,
+        _vid,
+        ep: _curEp,
+        epid: lineId.isEmpty ? null : lineId,
+        forceProxy: manual == 'proxy',
+        forceDirect: manual == 'direct',
+        forceClient: manual == 'client',
+      );
+      if (!mounted || gen != _preloadGen) return;
+      final hook = DetailPage.debugWarmHook;
+      if (hook != null) {
+        await hook(info);
+      } else {
+        // 复用本地 HLS 代理缓存：m3u8 选子清单并预拉前两片/密钥；直链只做 HEAD 探测
+        await LocalHlsProxy.instance.warm(info.url, info.headers);
+      }
+      if (!mounted || gen != _preloadGen) return;
+      setState(() => _preloadState = _PreloadTagState.ready);
+      _preloadReadyTimer?.cancel();
+      _preloadReadyTimer = Timer(const Duration(milliseconds: 1000), () {
+        if (!mounted || gen != _preloadGen) return;
+        setState(() => _preloadState = _PreloadTagState.fading);
+        _preloadFadeTimer?.cancel();
+        _preloadFadeTimer = Timer(const Duration(milliseconds: 320), () {
+          if (!mounted || gen != _preloadGen) return;
+          setState(() => _preloadState = _PreloadTagState.hidden);
+        });
+      });
+    } catch (_) {
+      if (mounted && gen == _preloadGen) {
+        setState(() => _preloadState = _PreloadTagState.hidden);
+      }
+    }
+  }
+
+  void _resetPreloadTag() {
+    _preloadGen++;
+    _preloadReadyTimer?.cancel();
+    _preloadFadeTimer?.cancel();
+    _preloadState = _PreloadTagState.hidden;
   }
 
   /// 归档补缺重试成功后静默刷新详情（不显示整页 loading）。
@@ -325,6 +404,42 @@ class _DetailPageState extends State<DetailPage> {
                                       bottom: 10,
                                       child: BadgePill('可播放'),
                                     ),
+                                    if (_preloadState != _PreloadTagState.hidden)
+                                      Positioned(
+                                        right: 10,
+                                        bottom: 10,
+                                        child: AnimatedOpacity(
+                                          key: const ValueKey('detail-preload-tag'),
+                                          opacity: _preloadState == _PreloadTagState.fading ? 0 : 1,
+                                          duration: const Duration(milliseconds: 300),
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xCC0E111A),
+                                              borderRadius: BorderRadius.circular(999),
+                                              border: Border.all(color: const Color(0x44FFFFFF)),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                if (_preloadState == _PreloadTagState.loading)
+                                                  const SizedBox(
+                                                    width: 9,
+                                                    height: 9,
+                                                    child: CircularProgressIndicator(strokeWidth: 1.3, color: Colors.white70),
+                                                  )
+                                                else
+                                                  const Icon(Icons.bolt_rounded, size: 11, color: Color(0xFFFFD08A)),
+                                                const SizedBox(width: 4),
+                                                Text(
+                                                  _preloadState == _PreloadTagState.loading ? '⚡ 预加载中' : '⚡ 可立即播放',
+                                                  style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w600),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
                                   ],
                                 ),
                               ),
@@ -465,6 +580,8 @@ class _DetailPageState extends State<DetailPage> {
                                       onTap: () {
                                         if (_lineIdx == i) return;
                                         setState(() => _lineIdx = i);
+                                        // 切换线路后重新预热该线路（保持播放器命中缓存）
+                                        if (d.playable) unawaited(_preloadVideo(d));
                                       },
                                       borderRadius: BorderRadius.circular(8),
                                       child: Container(
@@ -1010,3 +1127,6 @@ class _DetailPageState extends State<DetailPage> {
   }
 
 }
+
+/// 详情页视频区右下角的临时预加载 tag 状态（v4.6）。
+enum _PreloadTagState { hidden, loading, ready, fading }
