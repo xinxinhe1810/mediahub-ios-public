@@ -660,7 +660,7 @@ class _FeedSlide extends StatelessWidget {
           if (privacy && img.isNotEmpty)
             PrivacyBlur(
               sigma: 10,
-              child: Image.network(img, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink()),
+              child: Image.network(img, fit: BoxFit.cover, cacheWidth: 720, errorBuilder: (_, __, ___) => const SizedBox.shrink()),
             )
           else if (privacy)
             const SizedBox.shrink()
@@ -675,7 +675,7 @@ class _FeedSlide extends StatelessWidget {
               ),
             )
           else if (img.isNotEmpty)
-            Image.network(img, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink()),
+            Image.network(img, fit: BoxFit.cover, cacheWidth: 720, errorBuilder: (_, __, ___) => const SizedBox.shrink()),
           const DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
