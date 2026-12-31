@@ -25,7 +25,8 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
   late final PageController _pageController;
   late int _index;
   double _zoom = 1;
-  double _baseZoom = 1;
+  final Map<int, TransformationController> _tcs = {};
+  final Map<int, Offset> _doubleTapPos = {};
   bool _showUi = true;
   Timer? _hideTimer;
   double _dragDown = 0;
@@ -43,6 +44,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
   @override
   void dispose() {
     _hideTimer?.cancel();
+    for (final tc in _tcs.values) { tc.dispose(); }
     _pageController.dispose();
     super.dispose();
   }
@@ -108,10 +110,15 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
                     controller: _pageController,
                     physics: _zoom > 1.02 ? const NeverScrollableScrollPhysics() : const PageScrollPhysics(),
                     itemCount: widget.images.length,
-                    onPageChanged: (i) => setState(() {
-                      _index = i;
-                      _zoom = 1;
-                    }),
+                    onPageChanged: (i) {
+                      final old = _index;
+                      _resetZoom(old);
+                      _resetZoom(i);
+                      setState(() {
+                        _index = i;
+                        _zoom = 1;
+                      });
+                    },
                     itemBuilder: (_, i) => _page(i, widget.images[i]),
                   ),
                 ),
@@ -165,7 +172,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
                         Text('${_index + 1} / ${widget.images.length}', style: const TextStyle(color: Colors.white70, fontSize: 11)),
                       const SizedBox(height: 8),
                       Text(
-                        _zoom > 1.02 ? '双指缩放中 · 先缩小再下滑关闭' : '左右切图 · 双指缩放 · 下滑关闭',
+                        _zoom > 1.05 ? '双指缩放中 · 双击恢复后可下滑关闭' : '左右切图 · 双指缩放 · 双击放大/恢复 · 下滑关闭',
                         style: const TextStyle(color: Colors.white38, fontSize: 10),
                       ),
                     ],
@@ -180,22 +187,64 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     );
   }
 
+  double _scaleOf(int idx) {
+    final tc = _tcs[idx];
+    if (tc == null) return 1;
+    final s = tc.value.getMaxScaleOnAxis();
+    return s.isFinite ? s : 1;
+  }
+
+  void _resetZoom(int idx) {
+    final tc = _tcs[idx];
+    if (tc != null) tc.value = Matrix4.identity();
+    if (_zoom != 1) setState(() => _zoom = 1);
+  }
+
+  void _doubleTap(int idx) {
+    final tc = _tcs.putIfAbsent(idx, () => TransformationController());
+    if (_scaleOf(idx) > 1.05) {
+      _resetZoom(idx);
+      return;
+    }
+    final size = MediaQuery.of(context).size;
+    final pos = _doubleTapPos[idx] ?? Offset(size.width / 2, size.height / 2);
+    const target = 2.5;
+    final m = Matrix4.identity()
+      ..translate(pos.dx * (1 - target), pos.dy * (1 - target))
+      ..scale(target, target);
+    tc.value = m;
+    setState(() => _zoom = target);
+    _loadOriginal();
+  }
+
   Widget _page(int idx, String raw) {
-    return InteractiveViewer(
-      minScale: 1,
-      maxScale: 4,
-      panEnabled: _zoom > 1.02,
-      onInteractionStart: (_) => _baseZoom = _zoom,
-      onInteractionUpdate: (details) {
-        final next = (_baseZoom * details.scale).clamp(1.0, 4.0);
-        if ((next - _zoom).abs() > .01) {
-          setState(() => _zoom = next);
-        }
-        if (next > 1.25 && !_origRequested.contains(idx)) {
-          _loadOriginal();
-        }
-      },
-      child: Center(child: PrivacyBlur(sigma: 22, child: _ProgressiveImage(key: ValueKey('img-${idx}-${_origAttempt[idx] ?? 0}'), raw: raw, loadOriginal: _origRequested.contains(idx)))),
+    final tc = _tcs.putIfAbsent(idx, () => TransformationController());
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onDoubleTapDown: (d) => _doubleTapPos[idx] = d.localPosition,
+      onDoubleTap: () => _doubleTap(idx),
+      child: InteractiveViewer(
+        transformationController: tc,
+        minScale: 1,
+        maxScale: 4,
+        panEnabled: _zoom > 1.05,
+        onInteractionUpdate: (details) {
+          final next = tc.value.getMaxScaleOnAxis();
+          if (next.isFinite && (next - _zoom).abs() > .01) {
+            setState(() => _zoom = next);
+          }
+          if (next > 1.08 && !_origRequested.contains(idx)) {
+            _loadOriginal();
+          }
+        },
+        onInteractionEnd: (_) {
+          final next = tc.value.getMaxScaleOnAxis().clamp(1.0, 4.0);
+          if (!next.isFinite) return;
+          if ((next - _zoom).abs() > .01) setState(() => _zoom = next);
+          if (next > 1.08 && !_origRequested.contains(idx)) _loadOriginal();
+        },
+        child: Center(child: PrivacyBlur(sigma: 22, child: _ProgressiveImage(key: ValueKey('img-${idx}-${_origAttempt[idx] ?? 0}'), raw: raw, loadOriginal: _origRequested.contains(idx)))),
+      ),
     );
   }
 
@@ -248,8 +297,8 @@ class _ProgressiveImageState extends State<_ProgressiveImage> {
   @override
   void initState() {
     super.initState();
-    _thumb = MediaHubApi.thumbUrl(widget.raw, w: 400);
-    _orig = MediaHubApi.imageUrl(widget.raw);
+    _thumb = MediaHubApi.proxyImageUrl(MediaHubApi.thumbUrl(widget.raw, w: 1600));
+    _orig = MediaHubApi.proxyImageUrl(MediaHubApi.imageUrl(widget.raw));
     if (_thumb == _orig) _origReady = true;
     if (widget.loadOriginal) _loadOrig();
   }

@@ -7,6 +7,7 @@ import '../player/mh_video.dart';
 import '../services/playback_resume.dart';
 
 import '../api/mediahub_api.dart';
+import '../services/route_prefs.dart';
 import '../theme/tokens.dart';
 
 class PlayerPage extends StatefulWidget {
@@ -19,6 +20,8 @@ class PlayerPage extends StatefulWidget {
   final String route;
   final Duration initialPosition;
   final int initialEp;
+  /// 传入已初始化的内联播放器控制器时直接复用，全屏不再重新加载。
+  final MhVideoController? controller;
   const PlayerPage({
     super.key,
     required this.url,
@@ -30,6 +33,7 @@ class PlayerPage extends StatefulWidget {
     this.route = 'proxy',
     this.initialPosition = Duration.zero,
     this.initialEp = 1,
+    this.controller,
   });
 
   @override
@@ -53,6 +57,8 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _seeking = false;
   double _seekValue = 0;
   int _lastSaveMs = 0;
+  bool _ownsController = true;
+  bool _switchingRoute = false;
 
   bool get _isLandscape => MediaQuery.of(context).orientation == Orientation.landscape;
 
@@ -61,14 +67,26 @@ class _PlayerPageState extends State<PlayerPage> {
     super.initState();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     _route = widget.route;
-    _controller = MhVideoController.networkUrl(Uri.parse(widget.url), httpHeaders: widget.headers);
-    _controller.addListener(_onTick);
+    final shared = widget.controller;
+    if (shared != null && shared.value.isInitialized) {
+      _controller = shared;
+      _ownsController = false;
+      _ready = true;
+      _playing = shared.value.isPlaying;
+      _controller.addListener(_onTick);
+      _controller.play();
+      _scheduleHide();
+    } else {
+      _controller = shared ?? MhVideoController.networkUrl(Uri.parse(widget.url), httpHeaders: widget.headers);
+      _ownsController = shared == null;
+      _controller.addListener(_onTick);
+      _startPlayback(_controller);
+    }
     if (widget.src == 'av' && widget.id.isNotEmpty) {
       MediaHubApi.instance.avSubtitles(widget.id).then((cues) {
         if (mounted) _cues = cues;
       });
     }
-    _startPlayback(_controller);
   }
 
   Future<void> _afterReady(MhVideoController c) async {
@@ -173,14 +191,52 @@ class _PlayerPageState extends State<PlayerPage> {
 
   Future<void> _close() async {
     await _controller.pause();
-    if (mounted) Navigator.of(context).maybePop();
+    if (mounted) Navigator.of(context).maybePop({'route': _route});
+  }
+
+  Future<void> _toggleRoute() async {
+    if (_switchingRoute || widget.src.isEmpty || widget.id.isEmpty) return;
+    if (_route != 'direct' && _route != 'proxy') return;
+    final prev = _route;
+    final target = prev == 'proxy' ? 'direct' : 'proxy';
+    final pos = _controller.value.position;
+    final wasPlaying = _controller.value.isPlaying;
+    setState(() => _switchingRoute = true);
+    try {
+      await RoutePrefs.setManualVideo(widget.src, target);
+      PlayInfo info;
+      try {
+        info = await MediaHubApi.instance.playInfo(widget.src, widget.id,
+            ep: widget.initialEp, forceProxy: target == 'proxy', forceDirect: target == 'direct');
+      } catch (_) {
+        info = PlayInfo(MediaHubApi.playUrl(widget.src, widget.id, ep: widget.initialEp), const {}, target);
+      }
+      var actual = info.route == 'proxy' ? 'proxy' : (info.route == 'local' ? 'local' : 'direct');
+      try {
+        await _controller.openUrl(info.url, newHeaders: info.headers);
+      } catch (_) {
+        if (target != 'direct') rethrow;
+        // 直连失败自动回落代理
+        final fb = MediaHubApi.playUrl(widget.src, widget.id, ep: widget.initialEp);
+        await _controller.openUrl(fb, newHeaders: const {});
+        actual = 'proxy';
+        await RoutePrefs.setManualVideo(widget.src, actual);
+      }
+      await _controller.seekTo(pos);
+      if (wasPlaying) await _controller.play();
+      if (mounted) setState(() { _route = actual; _switchingRoute = false; });
+      _scheduleHide();
+    } catch (_) {
+      await RoutePrefs.setManualVideo(widget.src, prev);
+      if (mounted) setState(() => _switchingRoute = false);
+    }
   }
 
   @override
   void dispose() {
     _hideTimer?.cancel();
     _controller.removeListener(_onTick);
-    _controller.dispose();
+    if (_ownsController) _controller.dispose();
     SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     super.dispose();
@@ -242,9 +298,17 @@ class _PlayerPageState extends State<PlayerPage> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      _overlayTag(routeLabel, _route == 'proxy' ? const Color(0xFF8A5A12) : AppColors.brand),
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: (_route == 'direct' || _route == 'proxy') && !_switchingRoute ? _toggleRoute : null,
+                        child: _overlayTag(
+                          _switchingRoute ? '切换中…' : '$routeLabel${(_route == 'direct' || _route == 'proxy') ? ' ⇄' : ''}',
+                          _route == 'proxy' ? const Color(0xFF8A5A12) : AppColors.brand,
+                          big: true,
+                        ),
+                      ),
                       const SizedBox(width: 6),
-                      _overlayTag('线路 1', const Color(0x99000000)),
+                      _overlayTag('线路 1', const Color(0x99000000), big: true),
                       const SizedBox(width: 6),
                     ],
                   ),
@@ -438,11 +502,13 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  Widget _overlayTag(String text, Color bg) {
+  Widget _overlayTag(String text, Color bg, {bool big = false}) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(9), border: Border.all(color: const Color(0x22FFFFFF))),
-      child: Text(text, style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w600, height: 1)),
+      constraints: big ? const BoxConstraints(minHeight: 44, minWidth: 44) : null,
+      alignment: big ? Alignment.center : null,
+      padding: EdgeInsets.symmetric(horizontal: big ? 12 : 8, vertical: big ? 8 : 5),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(big ? 12 : 9), border: Border.all(color: const Color(0x22FFFFFF))),
+      child: Text(text, style: TextStyle(color: Colors.white, fontSize: big ? 12 : 10, fontWeight: FontWeight.w600, height: 1)),
     );
   }
 

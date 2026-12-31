@@ -49,7 +49,7 @@ class _RouteImageState extends State<RouteImage> {
   @override
   void initState() {
     super.initState();
-    _cur = widget.url;
+    _cur = MediaHubApi.imageUrl(widget.url);
     _route = MediaHubApi.localImageRoute(_cur);
     _resolveRoute();
   }
@@ -65,7 +65,7 @@ class _RouteImageState extends State<RouteImage> {
       _webBusy = false;
       _webBytes = null;
       _releaseWebSlot();
-      _cur = widget.url;
+      _cur = MediaHubApi.imageUrl(widget.url);
       _failed = false;
       _loaded = false;
       _reported = false;
@@ -76,13 +76,21 @@ class _RouteImageState extends State<RouteImage> {
     }
   }
 
+  String _urlForRoute(String route) {
+    if (route == 'proxy') {
+      final p = MediaHubApi.proxyImageUrl(widget.url);
+      if (p.isNotEmpty) return p;
+    }
+    return MediaHubApi.imageUrl(widget.url);
+  }
+
   Future<void> _resolveRoute() async {
     if (_route.isNotEmpty) return;
     final seq = ++_resolveSeq;
     final manual = await RoutePrefs.manualImg(widget.src);
     if (!mounted || seq != _resolveSeq) return;
     if (manual != null && !widget.url.contains('/files/')) {
-      final next = manual == 'proxy' ? _fallback(widget.url) : _withoutDirect(widget.url);
+      final next = manual == 'proxy' ? _urlForRoute('proxy') : _withoutDirect(_urlForRoute('direct'));
       if (next.isNotEmpty && mounted) {
         setState(() {
           _cur = next;
@@ -99,6 +107,7 @@ class _RouteImageState extends State<RouteImage> {
     if (mounted && seq == _resolveSeq && _route.isEmpty) {
       setState(() {
         _route = r;
+        _cur = _urlForRoute(r);
         _t0 = DateTime.now();
         _reported = false;
       });
@@ -132,7 +141,7 @@ class _RouteImageState extends State<RouteImage> {
     _webBytes = null;
     _releaseWebSlot();
     setState(() {
-      _cur = widget.url;
+      _cur = MediaHubApi.imageUrl(widget.url);
       _route = MediaHubApi.localImageRoute(_cur);
       _loaded = false;
       _failed = false;
@@ -147,7 +156,7 @@ class _RouteImageState extends State<RouteImage> {
     final target = _route == 'direct' ? 'proxy' : 'direct';
     await RoutePrefs.setManualImg(widget.src, target);
     if (!mounted) return;
-    final next = target == 'proxy' ? _fallback(widget.url) : _withoutDirect(widget.url);
+    final next = target == 'proxy' ? _urlForRoute('proxy') : _withoutDirect(_urlForRoute('direct'));
     _webAttempt++;
     _webTimer?.cancel();
     _webCtrl = null;
@@ -206,8 +215,11 @@ class _RouteImageState extends State<RouteImage> {
 
   String _fallback(String u) {
     if (u.isEmpty || u.contains('direct=0')) return '';
-    if (!u.contains('/api/img?') && !u.contains('/api/plugins/img?') && !u.contains('/api/s/img?')) return '';
-    return u + (u.contains('?') ? '&' : '?') + 'direct=0';
+    if (u.contains('/api/img?') || u.contains('/api/plugins/img?') || u.contains('/api/s/img?')) {
+      return u + (u.contains('?') ? '&' : '?') + 'direct=0';
+    }
+    final p = MediaHubApi.proxyImageUrl(u);
+    return p == u ? '' : p;
   }
 
   String get _label {

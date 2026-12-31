@@ -120,6 +120,16 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
     }
   }
 
+  void _swipeTab(double velocity) {
+    final tabs = widget.source.tabs;
+    if (tabs.length < 2) return;
+    final i = tabs.indexWhere((t) => t.key == _tab);
+    if (i < 0) return;
+    final next = velocity < 0 ? i + 1 : i - 1;
+    if (next < 0 || next >= tabs.length) return;
+    _selectTab(tabs[next].key);
+  }
+
   void _selectTab(String key) {
     if (key == _tab) return;
     UiMemory.saveTab(widget.source.key, key);
@@ -153,7 +163,16 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
           children: [
             _topbar(s),
             _tabs(s),
-            Expanded(child: _mainBody(s)),
+            Expanded(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onHorizontalDragEnd: (d) {
+                  final v = d.primaryVelocity ?? 0;
+                  if (v.abs() > 220) _swipeTab(v);
+                },
+                child: _mainBody(s),
+              ),
+            ),
             _bottomActions(s),
           ],
         ),

@@ -155,6 +155,7 @@ class MediaDetail {
   final String author;
   final String authorId;
   final List<Map<String, String>> lines;
+  final String error;
 
   const MediaDetail({
     required this.id,
@@ -170,6 +171,7 @@ class MediaDetail {
     required this.author,
     this.authorId = '',
     this.lines = const [],
+    this.error = '',
   });
 
   factory MediaDetail.fromJson(Map<String, dynamic> j) {
@@ -220,6 +222,7 @@ class MediaDetail {
       author: '${j['author'] ?? ''}',
       authorId: '${j['author_id'] ?? ''}',
       lines: lines,
+      error: '${j['error'] ?? ''}',
     );
   }
 }

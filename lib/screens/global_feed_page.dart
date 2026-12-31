@@ -13,6 +13,7 @@ import '../services/playback_resume.dart';
 import '../state/privacy.dart';
 import '../theme/tokens.dart';
 import '../widgets/media_card.dart';
+import '../widgets/route_image.dart';
 import '../widgets/privacy_eye.dart';
 import 'detail_page.dart';
 
@@ -710,7 +711,7 @@ class _FeedSlide extends StatelessWidget {
           if (privacy && img.isNotEmpty)
             PrivacyBlur(
               sigma: 10,
-              child: Image.network(img, fit: BoxFit.cover, cacheWidth: 720, errorBuilder: (_, __, ___) => const SizedBox.shrink()),
+              child: RouteImage(src: item.src, url: img, fit: BoxFit.cover, errorWidget: const SizedBox.shrink()),
             )
           else if (privacy)
             const SizedBox.shrink()
@@ -725,7 +726,7 @@ class _FeedSlide extends StatelessWidget {
               ),
             )
           else if (img.isNotEmpty)
-            Image.network(img, fit: BoxFit.cover, cacheWidth: 720, errorBuilder: (_, __, ___) => const SizedBox.shrink()),
+            RouteImage(src: item.src, url: img, fit: BoxFit.cover, errorWidget: const SizedBox.shrink()),
           const DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(

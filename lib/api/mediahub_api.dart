@@ -24,6 +24,18 @@ class MediaHubApi {
     return '$_base/$s';
   }
 
+  /// 把任意外链图片包装成服务端代理地址（用于直连失败回退 / 需要 Referer 的源）。
+  static String proxyImageUrl(String u) {
+    final s = u.trim();
+    if (s.isEmpty) return '';
+    if (localImageRoute(s).isNotEmpty) return s;
+    if (s.contains('/api/s/img?') || s.contains('/api/plugins/img?') || s.contains('/api/av/img?') || s.contains('/api/tx/cover?') || s.contains('/api/98t/')) {
+      return s;
+    }
+    final full = imageUrl(s);
+    return '$_base/api/s/img?u=${Uri.encodeQueryComponent(full)}';
+  }
+
   /// 缩略图/预览图地址：尽量让服务端/客户端少拉原图。
   static String thumbUrl(String u, {int w = 400}) {
     final full = imageUrl(u);

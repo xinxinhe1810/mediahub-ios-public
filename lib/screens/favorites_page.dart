@@ -7,6 +7,7 @@ import '../models/models.dart';
 import '../theme/tokens.dart';
 import '../widgets/route_image.dart';
 import '../widgets/privacy_eye.dart';
+import 'author_gallery_pages.dart';
 import 'detail_page.dart';
 
 class FavoritesPage extends StatefulWidget {
@@ -44,17 +45,38 @@ class _FavoritesPageState extends State<FavoritesPage> {
     } catch (_) {}
   }
 
-  void _open(Map<String, dynamic> it) {
+  Future<void> _open(Map<String, dynamic> it) async {
     final rawSrc = '${it['src']}';
-    final src = findSource(rawSrc == 't98' ? '98t' : rawSrc) ?? SourceDef(key: rawSrc, name: rawSrc, group: '其他', desc: '', layout: 'poster', ratio: 'video', actions: const [], tabs: const [TabDef('new', '最新')]);
+    final normalized = rawSrc == 't98' ? '98t' : rawSrc;
+    if (normalized == 'gal') {
+      final gid = int.tryParse('${it['id']}') ?? 0;
+      if (gid > 0) {
+        var name = '${it['title'] ?? ''}';
+        var count = 0;
+        try {
+          final list = await MediaHubApi.instance.galList();
+          final hit = list.where((g) => int.tryParse('${g['id']}') == gid).firstOrNull;
+          if (hit != null) {
+            name = '${hit['name'] ?? name}';
+            count = int.tryParse('${hit['count']}') ?? 0;
+          }
+        } catch (_) {}
+        if (!mounted) return;
+        await Navigator.of(context).push(CupertinoPageRoute(
+          builder: (_) => GalleryDetailPage(gid: gid, name: name.isEmpty ? '图集 $gid' : name, count: count),
+        ));
+        return;
+      }
+    }
+    final src = findSource(normalized) ?? SourceDef(key: normalized, name: normalized, group: '其他', desc: '', layout: 'poster', ratio: 'video', actions: const [], tabs: const [TabDef('new', '最新')]);
     final item = MediaItem(
       id: '${it['id']}',
       title: '${it['title'] ?? it['id']}',
       cover: '${it['cover'] ?? ''}',
-      src: '${it['src']}',
+      src: normalized,
       type: '${it['kind'] ?? 'video'}',
     );
-    Navigator.of(context).push(CupertinoPageRoute(builder: (_) => DetailPage(source: src, item: item)));
+    await Navigator.of(context).push(CupertinoPageRoute(builder: (_) => DetailPage(source: src, item: item)));
   }
 
   @override

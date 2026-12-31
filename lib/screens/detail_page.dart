@@ -142,7 +142,9 @@ class _DetailPageState extends State<DetailPage> {
       setState(() {
         _detail = d;
         _loading = false;
+        _error = d.title.isEmpty && d.imgs.isEmpty && d.eps.isEmpty;
       });
+      if (_error) return;
       // 提前取一次 m3u8，模拟 Yui 的预热思路；不阻塞页面
       MediaHubApi.instance.prefetchPlaylist(widget.source.key, _vid);
       MediaHubApi.instance.tasteState(widget.source.key, _vid).then((v) {
@@ -309,6 +311,10 @@ class _DetailPageState extends State<DetailPage> {
     _routeManual = target;
     if (!mounted) return;
     final ep = _inlineEp;
+    final c = _inlineCtrl;
+    if (c != null && c.value.isInitialized && c.value.position.inSeconds > 0) {
+      PlaybackResume.save(widget.source.key, _vid, c.value.position, force: true);
+    }
     await _disposeInline();
     if (mounted) setState(() { _inlineEp = 0; _inlineReady = false; _inlineLoading = false; _cueText = null; });
     if (ep > 0) await _play(ep: ep);
@@ -317,11 +323,14 @@ class _DetailPageState extends State<DetailPage> {
   Future<void> _openFullscreen() async {
     final d = _detail;
     if (d == null || _inlineEp == 0) return;
-    final wasPlaying = _inlineCtrl?.value.isPlaying ?? false;
-    final startPos = _inlineCtrl?.value.position ?? Duration.zero;
-    await _inlineCtrl?.pause();
+    final c = _inlineCtrl;
+    final wasPlaying = c?.value.isPlaying ?? false;
+    final startPos = c?.value.position ?? Duration.zero;
+    final routeBefore = _inlineRoute;
+    await c?.pause();
+    c?.removeListener(_onInlineTick);
     if (!mounted) return;
-    await Navigator.of(context).push(fadeScaleRoute(PlayerPage(
+    final res = await Navigator.of(context).push(fadeScaleRoute(PlayerPage(
         url: _inlineUrl.isNotEmpty ? _inlineUrl : MediaHubApi.playUrl(widget.source.key, _vid, ep: _inlineEp),
         title: d.title,
         sourceName: widget.source.name,
@@ -331,18 +340,33 @@ class _DetailPageState extends State<DetailPage> {
         route: _inlineRoute,
         initialPosition: startPos,
         initialEp: _inlineEp > 0 ? _inlineEp : 1,
+        controller: c != null && c.value.isInitialized ? c : null,
       )));
-    if (mounted) {
+    if (!mounted) return;
+    final manualAfter = RoutePrefs.videoSync(widget.source.key);
+    final routeAfter = (res is Map && res['route'] != null)
+        ? '${res['route']}'
+        : (manualAfter != null && manualAfter != routeBefore ? manualAfter : routeBefore);
+    if (manualAfter != null) _routeManual = manualAfter;
+    if (routeAfter != routeBefore) {
+      // 全屏里切了线路：内联播放器用新线路重建
+      await _disposeInline();
+      final ep = _inlineEp;
+      if (mounted) setState(() { _inlineEp = 0; _inlineReady = false; _inlineLoading = false; _cueText = null; });
+      if (ep > 0) await _play(ep: ep);
+      return;
+    }
+    final cur = _inlineCtrl;
+    if (cur != null) {
+      cur.addListener(_onInlineTick);
       try {
         final sec = await PlaybackResume.load(widget.source.key, _vid);
-        final c = _inlineCtrl;
-        if (c != null && c.value.isInitialized && sec > 3 && c.value.duration.inSeconds > sec + 2) {
-          await c.seekTo(Duration(seconds: sec));
+        if (cur.value.isInitialized && sec > 3 && cur.value.duration.inSeconds > sec + 2) {
+          await cur.seekTo(Duration(seconds: sec));
         }
       } catch (_) {}
-    }
-    if (mounted && wasPlaying) {
-      await _inlineCtrl?.play();
+      if (wasPlaying) await cur.play();
+      if (mounted) setState(() { _inlinePlaying = cur.value.isPlaying; });
     }
   }
 
@@ -362,7 +386,7 @@ class _DetailPageState extends State<DetailPage> {
                   opacity: .20,
                   child: ImageFiltered(
                     imageFilter: ui.ImageFilter.blur(sigmaX: 26, sigmaY: 26),
-                    child: Image.network(cover, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink()),
+                    child: RouteImage(src: widget.source.key, url: cover, fit: BoxFit.cover, errorWidget: const SizedBox.shrink()),
                   ),
                 ),
               ),
@@ -408,13 +432,30 @@ class _DetailPageState extends State<DetailPage> {
                   ? const Center(child: CupertinoActivityIndicator(radius: 14))
                   : _error || d == null
                       ? Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Text('详情加载失败', style: TextStyle(color: AppColors.text2)),
-                              const SizedBox(height: 10),
-                              CupertinoButton.filled(onPressed: _load, color: AppColors.brand, child: const Text('重试')),
-                            ],
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (widget.item.cover.isNotEmpty)
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(14),
+                                    child: SizedBox(
+                                      width: 132,
+                                      height: 176,
+                                      child: RouteImage(src: widget.source.key, url: MediaHubApi.imageUrl(widget.item.cover), fit: BoxFit.cover, errorWidget: const SizedBox.shrink()),
+                                    ),
+                                  ),
+                                const SizedBox(height: 12),
+                                Text(widget.item.title.isEmpty ? '详情加载失败' : widget.item.title,
+                                    textAlign: TextAlign.center, style: const TextStyle(color: AppColors.text, fontSize: 14, fontWeight: FontWeight.w600)),
+                                const SizedBox(height: 6),
+                                Text((d?.error.isNotEmpty == true) ? d!.error : '原站详情暂时不可用，已保留你的喜欢记录',
+                                    textAlign: TextAlign.center, style: const TextStyle(color: AppColors.text2, fontSize: 12)),
+                                const SizedBox(height: 12),
+                                CupertinoButton.filled(onPressed: _load, color: AppColors.brand, child: const Text('重试')),
+                              ],
+                            ),
                           ),
                         )
                       : ListView(
@@ -429,7 +470,7 @@ class _DetailPageState extends State<DetailPage> {
                                   children: [
                                     Container(color: const Color(0xFF153A37)),
                                     if (_inlineEp == 0) ...[
-                                      if (cover.isNotEmpty) PrivacyBlur(child: Image.network(cover, fit: BoxFit.cover, cacheWidth: 720, errorBuilder: (_, __, ___) => const SizedBox.shrink())),
+                                      if (cover.isNotEmpty) PrivacyBlur(child: RouteImage(src: widget.source.key, url: cover, fit: BoxFit.cover, errorWidget: const SizedBox.shrink())),
                                       Container(color: Colors.black.withValues(alpha: .16)),
                                       Center(
                                         child: InkWell(
@@ -454,7 +495,7 @@ class _DetailPageState extends State<DetailPage> {
                                             aspectRatio: _inlineCtrl!.value.aspectRatio > 0 ? _inlineCtrl!.value.aspectRatio : 16 / 9,
                                             child: PrivacyVideo(
                                               sigma: 12,
-                                              fallback: cover.isNotEmpty ? Image.network(cover, fit: BoxFit.cover, cacheWidth: 720, errorBuilder: (_, __, ___) => const SizedBox.shrink()) : null,
+                                              fallback: cover.isNotEmpty ? RouteImage(src: widget.source.key, url: cover, fit: BoxFit.cover, errorWidget: const SizedBox.shrink()) : null,
                                               child: _inlineCtrl!.buildVideo(),
                                             ),
                                           ),
@@ -528,10 +569,12 @@ class _DetailPageState extends State<DetailPage> {
                                           onTap: (_inlineRoute == 'direct' || _inlineRoute == 'proxy') ? _toggleInlineRoute : null,
                                           onLongPress: _resetInlineRoute,
                                           child: Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-                                            decoration: BoxDecoration(color: const Color(0x88000000), borderRadius: BorderRadius.circular(8)),
+                                            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                                            alignment: Alignment.center,
+                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                            decoration: BoxDecoration(color: const Color(0xAA000000), borderRadius: BorderRadius.circular(10)),
                                             child: Row(mainAxisSize: MainAxisSize.min, children: [
-                                              Text(_inlineRoute == 'local' ? '本地' : (_inlineRoute == 'proxy' ? '代理' : 'CDN'), style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.w600)),
+                                              Text(_inlineRoute == 'local' ? '本地' : (_inlineRoute == 'proxy' ? '代理' : 'CDN'), style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600)),
                                               if (_inlineRoute == 'direct' || _inlineRoute == 'proxy') ...[
                                                 const SizedBox(width: 3),
                                                 const Icon(Icons.swap_horiz_rounded, color: Colors.white70, size: 11),

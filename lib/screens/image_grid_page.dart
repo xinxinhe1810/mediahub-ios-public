@@ -35,7 +35,7 @@ class _ImageGridPageState extends State<ImageGridPage> {
         gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3, mainAxisSpacing: 6, crossAxisSpacing: 6, childAspectRatio: 3 / 4),
         itemBuilder: (_, i) {
           final u = widget.images[i];
-          final thumb = MediaHubApi.thumbUrl(u, w: 400);
+          final thumb = MediaHubApi.proxyImageUrl(MediaHubApi.thumbUrl(u, w: 400));
           final img = Image.network(
             thumb,
             fit: BoxFit.cover,

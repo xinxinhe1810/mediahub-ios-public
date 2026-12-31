@@ -8,6 +8,7 @@ import '../api/mediahub_api.dart';
 import '../models/models.dart';
 import '../state/privacy.dart';
 import '../theme/tokens.dart';
+import '../widgets/route_image.dart';
 import '../widgets/media_card.dart';
 import '../widgets/privacy_eye.dart';
 
@@ -249,11 +250,15 @@ class _FeedPage extends StatelessWidget {
               child: SizedBox(
                 width: c.value.size.width > 0 ? c.value.size.width : 1280,
                 height: c.value.size.height > 0 ? c.value.size.height : 720,
-                child: PrivacyVideo(sigma: 12, fallback: img.isNotEmpty ? Image.network(img, fit: BoxFit.cover, cacheWidth: 720, errorBuilder: (_, __, ___) => const SizedBox.shrink()) : null, child: c.buildVideo()),
+                child: PrivacyVideo(
+                  sigma: 12,
+                  fallback: img.isNotEmpty ? RouteImage(src: item.src, url: img, fit: BoxFit.cover, errorWidget: const SizedBox.shrink()) : null,
+                  child: c.buildVideo(),
+                ),
               ),
             )
           else if (img.isNotEmpty)
-            PrivacyBlur(sigma: 12, child: Image.network(img, fit: BoxFit.cover, cacheWidth: 720, errorBuilder: (_, __, ___) => const SizedBox.shrink())),
+            PrivacyBlur(sigma: 12, child: RouteImage(src: item.src, url: img, fit: BoxFit.cover, errorWidget: const SizedBox.shrink())),
           const DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
