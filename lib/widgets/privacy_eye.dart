@@ -45,7 +45,7 @@ class PrivacyEyeButton extends StatelessWidget {
 class PrivacyBlur extends StatelessWidget {
   final Widget child;
   final double sigma;
-  const PrivacyBlur({super.key, required this.child, this.sigma = 14});
+  const PrivacyBlur({super.key, required this.child, this.sigma = 8});
 
   @override
   Widget build(BuildContext context) {
@@ -54,7 +54,7 @@ class PrivacyBlur extends StatelessWidget {
       builder: (_, priv, __) => priv
           ? RepaintBoundary(
               child: ImageFiltered(
-                imageFilter: ui.ImageFilter.blur(sigmaX: sigma > 12 ? 12 : sigma, sigmaY: sigma > 12 ? 12 : sigma),
+                imageFilter: ui.ImageFilter.blur(sigmaX: sigma > 10 ? 10 : sigma, sigmaY: sigma > 10 ? 10 : sigma),
                 child: child,
               ),
             )
@@ -69,7 +69,7 @@ class PrivacyVideo extends StatelessWidget {
   final Widget child;
   final Widget? fallback;
   final double sigma;
-  const PrivacyVideo({super.key, required this.child, this.fallback, this.sigma = 12});
+  const PrivacyVideo({super.key, required this.child, this.fallback, this.sigma = 10});
 
   @override
   Widget build(BuildContext context) {
