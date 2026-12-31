@@ -20,11 +20,14 @@ class MhVideoValue {
   double get aspectRatio => size.height > 0 ? size.width / size.height : 0;
 }
 
-/// 播放器统一封装：优先 media_kit/libmpv，初始化失败自动回落到原生 video_player（AVPlayer）。
+/// 播放器统一封装：按 URL 路由内核。
+/// - HLS(.m3u8 / NAS m3u8 接口) 与 .mp4/.mov 默认 AVPlayer（系统 HLS 栈 + 硬解），失败才回落 media_kit
+/// - 其他（插件源 / 加密流）默认 media_kit，失败回落 AVPlayer
+/// - ready 超时 5s（AVPlayer 8s）；LocalHlsProxy.wrap 不再做验证 GET
 class MhVideoController {
-  final String url;
-  final Map<String, String> headers;
-  final String fallbackUrl;
+  String url;
+  Map<String, String> headers;
+  String fallbackUrl;
   final MhVideoValue value = MhVideoValue();
   final List<VoidCallback> _listeners = [];
   final List<StreamSubscription> _subs = [];
@@ -32,18 +35,41 @@ class MhVideoController {
   Player? _player;
   VideoController? _vc;
   vp.VideoPlayerController? _fallback;
+  Completer<void>? _mkReady;
   bool _disposed = false;
-  bool _usingFallback = false;
   bool _muted = true;
-  bool get muted => _muted;
+  bool _avFirst = false;
+  String _kernel = '';
+  int lastInitMs = 0;
+  int lastOpenMs = 0;
+  int lastReadyMs = 0;
 
-  MhVideoController._(this.url, this.headers, this.fallbackUrl);
+  static bool _mediaKitInitialized = false;
+
+  static void _ensureMediaKit() {
+    if (_mediaKitInitialized) return;
+    MediaKit.ensureInitialized();
+    _mediaKitInitialized = true;
+  }
+
+  bool get muted => _muted;
+  bool get usingFallback => _kernel == 'mpv' && _fallback != null;
+  String get kernel => _kernel;
+
+  MhVideoController._(this.url, this.headers, this.fallbackUrl) {
+    _avFirst = _prefersAvPlayer(url);
+  }
+
+  /// HLS / 常见直链视频交给 AVPlayer；其余（插件源等）走 media_kit。
+  static bool _prefersAvPlayer(String u) {
+    final path = (Uri.tryParse(u)?.path ?? u).toLowerCase();
+    if (LocalHlsProxy.isHls(u)) return true;
+    return path.endsWith('.mp4') || path.endsWith('.mov') || path.endsWith('.m4v');
+  }
 
   factory MhVideoController.networkUrl(Uri uri, {Map<String, String> httpHeaders = const {}, String fallbackUrl = ''}) {
     return MhVideoController._(uri.toString(), httpHeaders, fallbackUrl);
   }
-
-  bool get usingFallback => _usingFallback;
 
   void addListener(VoidCallback fn) => _listeners.add(fn);
   void removeListener(VoidCallback fn) => _listeners.remove(fn);
@@ -55,18 +81,114 @@ class MhVideoController {
     }
   }
 
+  void _resetValue() {
+    value.isInitialized = false;
+    value.hasError = false;
+    value.isPlaying = false;
+    value.position = Duration.zero;
+    value.duration = Duration.zero;
+    value.size = Size.zero;
+  }
+
   Future<void> initialize() async {
+    final t0 = DateTime.now();
+    if (_avFirst) {
+      try {
+        await _initAvPlayer();
+        _kernel = 'av';
+      } catch (_) {
+        await _releaseAv();
+        _resetValue();
+        await _initMediaKit();
+        _kernel = 'mpv';
+      }
+    } else {
+      try {
+        await _initMediaKit();
+        _kernel = 'mpv';
+      } catch (_) {
+        await _teardownMediaKit();
+        _resetValue();
+        try {
+          await _initAvPlayer();
+          _kernel = 'av';
+        } catch (e) {
+          value.hasError = true;
+          _notify();
+          rethrow;
+        }
+      }
+    }
+    lastInitMs = DateTime.now().difference(t0).inMilliseconds;
+    value.isInitialized = true;
+    value.hasError = false;
+    _notify();
+  }
+
+  /// 复用播放器实例切到新地址（media_kit 复用 Player；AVPlayer 换源只能重建）。
+  Future<void> openUrl(String newUrl, {Map<String, String> newHeaders = const {}, String newFallbackUrl = '', bool autoplay = false}) async {
+    if (_disposed) return;
+    url = newUrl;
+    headers = newHeaders;
+    fallbackUrl = newFallbackUrl;
+    _avFirst = _prefersAvPlayer(newUrl);
+    final t0 = DateTime.now();
+    if (_kernel == 'mpv' && _player != null) {
+      try {
+        _resetValue();
+        await _openMediaKit(url, headers, reuse: true);
+        _kernel = 'mpv';
+        lastInitMs = DateTime.now().difference(t0).inMilliseconds;
+        value.isInitialized = true;
+        value.hasError = false;
+        _notify();
+        if (autoplay) await play();
+        return;
+      } catch (_) {
+        await _teardownMediaKit();
+        _resetValue();
+        try {
+          await _initAvPlayer();
+          _kernel = 'av';
+          lastInitMs = DateTime.now().difference(t0).inMilliseconds;
+          value.isInitialized = true;
+          _notify();
+          if (autoplay) await play();
+          return;
+        } catch (_) {
+          value.hasError = true;
+          _notify();
+          rethrow;
+        }
+      }
+    }
+    // AVPlayer（或尚未初始化）：释放旧实例后重建
+    await _releaseAv();
+    await _teardownMediaKit();
+    _resetValue();
+    _kernel = '';
+    await initialize();
+    if (autoplay) await play();
+  }
+
+  Future<({String url, Map<String, String> headers})> _resolvePlayUrl(String rawUrl, Map<String, String> hdrs) async {
+    if (hdrs.isEmpty) return (url: rawUrl, headers: hdrs);
     try {
-      await _initMediaKit();
-    } catch (_) {
-      await _teardownMediaKit();
-      value.isInitialized = false;
-      value.hasError = false;
-      value.isPlaying = false;
-      value.position = Duration.zero;
-      value.duration = Duration.zero;
-      value.size = Size.zero;
-      await _initAvPlayer();
+      final local = await LocalHlsProxy.instance.wrap(rawUrl, hdrs).timeout(const Duration(seconds: 2));
+      if (local != rawUrl) {
+        return (url: local, headers: const <String, String>{});
+      }
+    } catch (_) {}
+    return (url: rawUrl, headers: hdrs);
+  }
+
+  void _completeReady({Object? error}) {
+    final r = _mkReady;
+    if (r == null || r.isCompleted) return;
+    if (error != null) {
+      r.completeError(StateError('$error'));
+    } else {
+      r.complete();
     }
   }
 
@@ -75,61 +197,66 @@ class MhVideoController {
       try { await s.cancel(); } catch (_) {}
     }
     _subs.clear();
+    _mkReady = null;
     try { await _player?.dispose(); } catch (_) {}
     _player = null;
     _vc = null;
   }
 
-  Future<void> _initMediaKit() async {
-    final player = Player();
-    _player = player;
-    await player.setVolume(_muted ? 0 : 100);
-    final vc = VideoController(player);
-    _vc = vc;
+  Future<void> _openMediaKit(String rawUrl, Map<String, String> hdrs, {bool reuse = false, bool play = false}) async {
+    _ensureMediaKit();
+    if (!reuse || _player == null) {
+      await _teardownMediaKit();
+      final player = Player();
+      _player = player;
+      await player.setVolume(_muted ? 0 : 100);
+      _vc = VideoController(player);
+      _subs.add(player.stream.playing.listen((v) {
+        value.isPlaying = v;
+        _notify();
+      }));
+      _subs.add(player.stream.position.listen((v) {
+        value.position = v;
+        _notify();
+      }));
+      _subs.add(player.stream.duration.listen((v) {
+        value.duration = v;
+        if (v > Duration.zero) _completeReady();
+        _notify();
+      }));
+      _subs.add(player.stream.width.listen((v) {
+        if (v != null && v > 0) {
+          value.size = Size(v.toDouble(), value.size.height > 0 ? value.size.height : v * 9 / 16);
+          _completeReady();
+        }
+        _notify();
+      }));
+      _subs.add(player.stream.height.listen((v) {
+        if (v != null && v > 0) {
+          value.size = Size(value.size.width > 0 ? value.size.width : v * 16 / 9, v.toDouble());
+          _completeReady();
+        }
+        _notify();
+      }));
+      _subs.add(player.stream.error.listen((e) {
+        value.hasError = true;
+        _completeReady(error: e);
+        _notify();
+      }));
+    }
     final ready = Completer<void>();
-    _subs.add(player.stream.playing.listen((v) {
-      value.isPlaying = v;
-      _notify();
-    }));
-    _subs.add(player.stream.position.listen((v) {
-      value.position = v;
-      _notify();
-    }));
-    _subs.add(player.stream.duration.listen((v) {
-      value.duration = v;
-      if (v > Duration.zero && !ready.isCompleted) ready.complete();
-      _notify();
-    }));
-    _subs.add(player.stream.width.listen((v) {
-      if (v != null && v > 0) {
-        value.size = Size(v.toDouble(), value.size.height > 0 ? value.size.height : v * 9 / 16);
-        if (!ready.isCompleted) ready.complete();
-      }
-      _notify();
-    }));
-    _subs.add(player.stream.height.listen((v) {
-      if (v != null && v > 0) {
-        value.size = Size(value.size.width > 0 ? value.size.width : v * 16 / 9, v.toDouble());
-        if (!ready.isCompleted) ready.complete();
-      }
-      _notify();
-    }));
-    _subs.add(player.stream.error.listen((e) {
-      value.hasError = true;
-      if (!ready.isCompleted) ready.completeError(StateError(e));
-      _notify();
-    }));
-    var playUrl = url;
-    var playHeaders = headers;
-    try {
-      final local = await LocalHlsProxy.instance.wrap(url, headers).timeout(const Duration(seconds: 6));
-      if (local != url) {
-        playUrl = local;
-        playHeaders = const {};
-      }
-    } catch (_) {}
-    await player.open(Media(playUrl, httpHeaders: playHeaders), play: false).timeout(const Duration(seconds: 10));
-    await ready.future.timeout(const Duration(seconds: 10), onTimeout: () => throw TimeoutException('media_kit init timeout'));
+    _mkReady = ready;
+    final resolved = await _resolvePlayUrl(rawUrl, hdrs);
+    final tOpen = DateTime.now();
+    await _player!.open(Media(resolved.url, httpHeaders: resolved.headers), play: play).timeout(const Duration(seconds: 5));
+    lastOpenMs = DateTime.now().difference(tOpen).inMilliseconds;
+    final tReady = DateTime.now();
+    await ready.future.timeout(const Duration(seconds: 5), onTimeout: () => throw TimeoutException('media_kit init timeout'));
+    lastReadyMs = DateTime.now().difference(tReady).inMilliseconds;
+  }
+
+  Future<void> _initMediaKit() async {
+    await _openMediaKit(url, headers);
     value.isInitialized = true;
     value.hasError = false;
     _notify();
@@ -138,11 +265,11 @@ class MhVideoController {
   Future<void> _initAvPlayer() async {
     if (_disposed) throw StateError('disposed');
     final fUrl = fallbackUrl.isNotEmpty ? fallbackUrl : url;
-    final c = vp.VideoPlayerController.networkUrl(Uri.parse(fUrl), httpHeaders: fUrl == url ? headers : const {});
+    final resolved = await _resolvePlayUrl(fUrl, fUrl == url ? headers : const {});
+    final c = vp.VideoPlayerController.networkUrl(Uri.parse(resolved.url), httpHeaders: resolved.headers);
     _fallback = c;
-    _usingFallback = true;
     c.addListener(() {
-      if (_disposed) return;
+      if (_disposed || !identical(_fallback, c)) return;
       final v = c.value;
       value.isInitialized = v.isInitialized;
       value.hasError = v.hasError;
@@ -153,16 +280,28 @@ class MhVideoController {
       _notify();
     });
     try {
-      await c.initialize().timeout(const Duration(seconds: 12));
-    await c.setVolume(_muted ? 0 : 1);
+      final tOpen = DateTime.now();
+      await c.initialize().timeout(const Duration(seconds: 8));
+      lastOpenMs = DateTime.now().difference(tOpen).inMilliseconds;
+      lastReadyMs = lastOpenMs;
+      try {
+        await c.setVolume(_muted ? 0 : 1).timeout(const Duration(seconds: 2));
+      } catch (_) {}
     } catch (e) {
       try { await c.dispose(); } catch (_) {}
       if (identical(_fallback, c)) _fallback = null;
-      _usingFallback = false;
       rethrow;
     }
     value.isInitialized = true;
     _notify();
+  }
+
+  Future<void> _releaseAv() async {
+    final c = _fallback;
+    _fallback = null;
+    if (c != null) {
+      try { await c.dispose(); } catch (_) {}
+    }
   }
 
   Future<void> play() async {
@@ -215,6 +354,7 @@ class MhVideoController {
     if (_fallback != null) {
       return vp.VideoPlayer(_fallback!);
     }
+    if (_vc == null) return const ColoredBox(color: Colors.black);
     return Video(controller: _vc!, controls: NoVideoControls, fit: fit, fill: Colors.black);
   }
 

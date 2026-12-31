@@ -205,6 +205,7 @@ class _GalleryPageState extends State<GalleryPage> {
                                   child: Image.network(
                                     _img(gid, 0, thumb: true),
                                     fit: BoxFit.cover,
+                                    cacheWidth: 400,
                                     loadingBuilder: (_, child, progress) => progress == null ? child : const Center(child: CupertinoActivityIndicator(radius: 10)),
                                     errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                                   ),
@@ -312,6 +313,7 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
                                     child: Image.network(
                                       '$base/api/gal/vthumb?g=${widget.gid}&i=$idx',
                                       fit: BoxFit.cover,
+                                      cacheWidth: 300,
                                       loadingBuilder: (_, child, progress) => progress == null ? child : const Center(child: CupertinoActivityIndicator(radius: 8)),
                                       errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                                     ),
@@ -345,6 +347,7 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
                       child: Image.network(
                         _img(i, thumb: true),
                         fit: BoxFit.cover,
+                        cacheWidth: 300,
                         loadingBuilder: (_, child, progress) => progress == null ? child : Container(color: const Color(0xFFE3EBE8), alignment: Alignment.center, child: const CupertinoActivityIndicator(radius: 8)),
                         errorBuilder: (_, __, ___) => Container(color: AppColors.surface2),
                       ),

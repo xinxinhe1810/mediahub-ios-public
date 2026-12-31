@@ -39,6 +39,7 @@ class _ImageGridPageState extends State<ImageGridPage> {
           final img = Image.network(
             thumb,
             fit: BoxFit.cover,
+            cacheWidth: 360,
             loadingBuilder: (_, child, progress) {
               if (progress == null) return child;
               return Container(color: const Color(0xFFE3EBE8), alignment: Alignment.center, child: const CupertinoActivityIndicator(radius: 9));

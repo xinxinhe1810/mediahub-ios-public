@@ -52,6 +52,7 @@ class _PlayerPageState extends State<PlayerPage> {
   String _route = 'proxy';
   bool _seeking = false;
   double _seekValue = 0;
+  int _lastSaveMs = 0;
 
   bool get _isLandscape => MediaQuery.of(context).orientation == Orientation.landscape;
 
@@ -70,29 +71,49 @@ class _PlayerPageState extends State<PlayerPage> {
     _startPlayback(_controller);
   }
 
+  Future<void> _afterReady(MhVideoController c) async {
+    if (!mounted) return;
+    if (widget.initialPosition.inSeconds > 2 && c.value.duration.inSeconds > widget.initialPosition.inSeconds + 2) {
+      await c.seekTo(widget.initialPosition);
+    }
+    await c.play();
+    if (!mounted) return;
+    setState(() {
+      _ready = true;
+      _playing = true;
+      _error = false;
+    });
+    _scheduleHide();
+  }
+
   Future<void> _startPlayback(MhVideoController c) async {
+    final t0 = DateTime.now();
     try {
       await c.initialize();
-      if (!mounted) return;
-      if (widget.initialPosition.inSeconds > 2 && c.value.duration.inSeconds > widget.initialPosition.inSeconds + 2) {
-        await c.seekTo(widget.initialPosition);
+      if (widget.src.isNotEmpty && widget.id.isNotEmpty && _route.isNotEmpty) {
+        MediaHubApi.instance.reportRoute(widget.src, 'video', _route,
+            DateTime.now().difference(t0).inMilliseconds, true,
+            extra: {'kernel': c.kernel, 'open_ms': c.lastOpenMs, 'ready_ms': c.lastReadyMs, 'page': 'player'});
       }
-      await c.play();
-      if (!mounted) return;
-      setState(() {
-        _ready = true;
-        _playing = true;
-        _error = false;
-      });
-      _scheduleHide();
+      await _afterReady(c);
     } catch (_) {
       if (!mounted) return;
+      if (widget.src.isNotEmpty && widget.id.isNotEmpty && _route.isNotEmpty) {
+        MediaHubApi.instance.reportRoute(widget.src, 'video', _route,
+            DateTime.now().difference(t0).inMilliseconds, false, extra: {'page': 'player'});
+      }
       // 直连播不动时自动回落到 NAS 代理；代理本身失败再报错
       if (_route != 'proxy' && widget.src.isNotEmpty && widget.id.isNotEmpty) {
-        try { c.removeListener(_onTick); await c.dispose(); } catch (_) {}
         if (!mounted) return;
         final fallback = MediaHubApi.playUrl(widget.src, widget.id, ep: widget.initialEp);
         _route = 'proxy';
+        try {
+          await c.openUrl(fallback, newHeaders: const {});
+          _controller = c;
+          await _afterReady(c);
+          return;
+        } catch (_) {}
+        try { c.removeListener(_onTick); await c.dispose(); } catch (_) {}
         final n = MhVideoController.networkUrl(Uri.parse(fallback));
         _controller = n;
         n.addListener(_onTick);
@@ -115,7 +136,11 @@ class _PlayerPageState extends State<PlayerPage> {
     final pos = _controller.value.position;
     final t = pos.inMilliseconds / 1000.0;
     if (widget.src.isNotEmpty && widget.id.isNotEmpty && pos.inSeconds > 0) {
-      PlaybackResume.save(widget.src, widget.id, pos);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (now - _lastSaveMs >= 1000) {
+        _lastSaveMs = now;
+        PlaybackResume.save(widget.src, widget.id, pos);
+      }
     }
     final nextCue = _subtitlesOn ? subtitleTextAt(_cues, t) : null;
     if (p != _playing || nextCue != _cueText) {

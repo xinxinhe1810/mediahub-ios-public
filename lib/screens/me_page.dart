@@ -213,6 +213,7 @@ class _MePageState extends State<MePage> {
                                                   child: Image.network(
                                                     img,
                                                     fit: BoxFit.cover,
+                                                    cacheWidth: 360,
                                                     loadingBuilder: (_, child, progress) => progress == null ? child : const Center(child: CupertinoActivityIndicator(radius: 9)),
                                                     errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                                                   ),

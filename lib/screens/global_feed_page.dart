@@ -1,9 +1,8 @@
 import 'dart:async';
-import 'dart:convert';
 import 'package:flutter/cupertino.dart';
 
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
+import '../player/local_hls_proxy.dart';
 import '../player/mh_video.dart';
 import '../services/route_prefs.dart';
 
@@ -43,7 +42,8 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
   final Map<int, bool> _controllerProxy = {};
   final Set<int> _retrying = {};
   final Map<int, int> _retryCount = {};
-  Future<void> _prefetchChain = Future.value();
+  int _prefetchGen = 0;
+  bool _wasPlayingBeforePrivacy = false;
   final Map<int, Timer> _noticeTimers = {};
   late final PageController _pageController;
   int _index = 0;
@@ -58,7 +58,27 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
   void initState() {
     super.initState();
     _pageController = PageController();
+    Privacy.enabled.addListener(_onPrivacyChanged);
     _load(reset: true);
+  }
+
+  void _onPrivacyChanged() {
+    if (!mounted) return;
+    if (Privacy.enabled.value) {
+      final cur = _controllers[_index];
+      _wasPlayingBeforePrivacy = cur?.value.isPlaying ?? false;
+      for (final c in _controllers.values) {
+        if (c.value.isPlaying) c.pause();
+      }
+      if (mounted) setState(() {});
+    } else {
+      final cur = _controllers[_index];
+      if (_wasPlayingBeforePrivacy && cur != null && cur.value.isInitialized && !cur.value.hasError) {
+        cur.play();
+      }
+      _wasPlayingBeforePrivacy = false;
+      if (mounted) setState(() {});
+    }
   }
 
   Future<void> _load({bool reset = false}) async {
@@ -158,82 +178,78 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
   }
 
   Future<void> _warmFirstSegment(PlayInfo info) async {
-    try {
-      final uri = Uri.parse(info.url);
-      if (!info.url.contains('.m3u8')) {
-        await http.get(uri, headers: {...info.headers, 'Range': 'bytes=0-65535'}).timeout(const Duration(seconds: 5));
-        return;
-      }
-      final r = await http.get(uri, headers: info.headers).timeout(const Duration(seconds: 6));
-      if (r.statusCode < 200 || r.statusCode >= 300) return;
-      await _warmPlaylistText(utf8.decode(r.bodyBytes, allowMalformed: true), uri, info.headers, 0);
-    } catch (_) {
-      // 预热失败不影响正常播放
-    }
-  }
-
-  Future<void> _warmPlaylistText(String text, Uri base, Map<String, String> headers, int depth) async {
-    if (depth > 1) return;
-    final lines = text.split('\n');
-    String? variant;
-    String? firstSeg;
-    String? keyUrl;
-    var expectVariant = false;
-    for (final raw in lines) {
-      final line = raw.trim();
-      if (line.isEmpty) continue;
-      if (line.startsWith('#EXT-X-STREAM-INF')) {
-        expectVariant = true;
-        continue;
-      }
-      if (line.startsWith('#EXT-X-KEY')) {
-        final m = RegExp(r'URI="([^"]+)"').firstMatch(line);
-        if (m != null) keyUrl ??= m.group(1);
-        continue;
-      }
-      if (line.startsWith('#')) continue;
-      if (expectVariant) {
-        variant ??= line;
-        break;
-      }
-      firstSeg ??= line;
-      break;
-    }
-    if (variant != null) {
-      final vu = base.resolve(variant);
-      final vr = await http.get(vu, headers: headers).timeout(const Duration(seconds: 6));
-      if (vr.statusCode >= 200 && vr.statusCode < 300) {
-        await _warmPlaylistText(utf8.decode(vr.bodyBytes, allowMalformed: true), vu, headers, depth + 1);
-      }
-      return;
-    }
-    if (keyUrl != null) {
-      try {
-        await http.get(base.resolve(keyUrl), headers: headers).timeout(const Duration(seconds: 4));
-      } catch (_) {}
-    }
-    if (firstSeg != null) {
-      final su = base.resolve(firstSeg);
-      await http.get(su, headers: {...headers, 'Range': 'bytes=0-65535'}).timeout(const Duration(seconds: 6));
-    }
+    if (Privacy.enabled.value) return;
+    // 预热与播放共用同一份代理缓存（LocalHlsProxy 内部按 BANDWIDTH/RESOLUTION 选子清单）
+    await LocalHlsProxy.instance.warm(info.url, info.headers);
   }
 
   void _prefetchAround(int center) {
-    final order = [center + 1, center - 1, center + 2, center - 2, center + 3, center - 3];
-    _prefetchChain = _prefetchChain.then((_) async {
-      for (final j in order) {
-        if (!mounted) return;
+    final gen = ++_prefetchGen;
+    final order = <int>[center + 1, center - 1, center + 2, center - 2, center + 3, center - 3];
+    // 并发 2，当前页优先插队；切页后旧任务通过 gen 失效
+    Future<void> worker(int slot) async {
+      for (var n = slot; n < order.length; n += 2) {
+        if (!mounted || gen != _prefetchGen) return;
+        final j = order[n];
         if ((j - _index).abs() > 3) continue;
         await _prepare(j);
       }
-    });
+    }
+    unawaited(Future.wait([worker(0), worker(1)]));
+  }
+
+  Future<({MhVideoController ctrl, bool proxy})> _initPlayback(
+    MediaItem it, _Prepared p, {required bool initialProxy, required bool manualDirect}) async {
+    final direct = MhVideoController.networkUrl(Uri.parse(p.info.url), httpHeaders: p.info.headers);
+    if (initialProxy) {
+      await direct.initialize();
+      return (ctrl: direct, proxy: true);
+    }
+    Future<({MhVideoController ctrl, bool proxy})>? hedge;
+    Timer? timer;
+    var finished = false;
+    if (!manualDirect) {
+      // happy eyeballs：2.5s 内直连还没 ready，就并行起一条代理线路
+      timer = Timer(const Duration(milliseconds: 2500), () {
+        if (finished || !mounted) return;
+        hedge = () async {
+          final pinfo = await MediaHubApi.instance.playInfo(it.src, p.vid, ep: p.epNo, forceProxy: true);
+          final c = MhVideoController.networkUrl(Uri.parse(pinfo.url), httpHeaders: pinfo.headers);
+          await c.initialize();
+          return (ctrl: c, proxy: true);
+        }();
+      });
+    }
+    try {
+      await direct.initialize();
+      finished = true;
+      timer?.cancel();
+      final h = hedge;
+      if (h != null) {
+        unawaited(h.then((r) => r.ctrl.dispose()).catchError((_) {}));
+      }
+      return (ctrl: direct, proxy: false);
+    } catch (e) {
+      finished = true;
+      timer?.cancel();
+      final h = hedge;
+      if (h != null) {
+        try {
+          final r = await h;
+          try { await direct.dispose(); } catch (_) {}
+          return r;
+        } catch (_) {}
+      }
+      try { await direct.dispose(); } catch (_) {}
+      rethrow;
+    }
   }
 
   Future<void> _ensure(int i, {bool play = false}) async {
     if (i < 0 || i >= _items.length) return;
     final src = _items[i].src;
     var fp = _preferProxy.contains(i);
-    final manual = await RoutePrefs.manualVideo(src);
+    final manual = RoutePrefs.videoSync(src) ?? await RoutePrefs.manualVideo(src);
     if (manual == 'proxy') fp = true;
     if (manual == 'direct') fp = false;
     final forceDirect = manual == 'direct';
@@ -261,7 +277,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
     if (c == null) {
       if (_loading.contains(i)) return;
       _loading.add(i);
-      late MhVideoController created;
+      MhVideoController? created;
       try {
         if (mounted) setState(() => _notice[i] = '解析播放线路中…');
         final it = _items[i];
@@ -269,47 +285,68 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
         if (p == null) throw Exception('prepare failed');
         final info = p.info;
         final t0 = DateTime.now();
-        created = MhVideoController.networkUrl(Uri.parse(info.url), httpHeaders: info.headers);
         var route = info.route;
         try {
-          await created.initialize();
+          final res = await _initPlayback(it, p, initialProxy: fp || info.route == 'proxy', manualDirect: forceDirect);
+          created = res.ctrl;
+          route = res.proxy ? 'proxy' : info.route;
+          if (res.proxy) _preferProxy.add(i);
           await created.setMuted(_muted);
-          MediaHubApi.instance.reportRoute(it.src, 'video', route, DateTime.now().difference(t0).inMilliseconds, true);
+          MediaHubApi.instance.reportRoute(it.src, 'video', route, DateTime.now().difference(t0).inMilliseconds, true,
+              extra: {'kernel': created.kernel, 'open_ms': created.lastOpenMs, 'ready_ms': created.lastReadyMs});
         } catch (_) {
           MediaHubApi.instance.reportRoute(it.src, 'video', route, DateTime.now().difference(t0).inMilliseconds, false);
-          if (info.route == 'proxy') rethrow;
+          if (info.route == 'proxy' || manual == 'proxy') rethrow;
           if (mounted) setState(() => _notice[i] = 'CDN 失败，切换代理线路…');
-          try { await created.dispose(); } catch (_) {}
           final t1 = DateTime.now();
           final pinfo = await MediaHubApi.instance.playInfo(it.src, p.vid, ep: p.epNo, forceProxy: true);
-          created = MhVideoController.networkUrl(Uri.parse(pinfo.url), httpHeaders: pinfo.headers);
-          await created.initialize();
-          await MediaHubApi.instance.reportRoute(it.src, 'video', 'proxy', DateTime.now().difference(t1).inMilliseconds, true);
+          final old = created;
+          final next = MhVideoController.networkUrl(Uri.parse(pinfo.url), httpHeaders: pinfo.headers);
+          try {
+            if (old != null) {
+              await old.openUrl(pinfo.url, newHeaders: pinfo.headers);
+              created = old;
+            } else {
+              await next.initialize();
+              created = next;
+            }
+          } catch (_) {
+            try { await next.dispose(); } catch (_) {}
+            final retry = MhVideoController.networkUrl(Uri.parse(pinfo.url), httpHeaders: pinfo.headers);
+            await retry.initialize();
+            created = retry;
+          }
+          final active0 = created;
+          await active0.setMuted(_muted);
+          MediaHubApi.instance.reportRoute(it.src, 'video', 'proxy', DateTime.now().difference(t1).inMilliseconds, true,
+              extra: {'kernel': active0.kernel, 'open_ms': active0.lastOpenMs, 'ready_ms': active0.lastReadyMs, 'fallback': 1});
           route = 'proxy';
           _preferProxy.add(i);
-          if (manual == 'direct') await RoutePrefs.setManualVideo(it.src, 'proxy');
+          created = active0;
+          // 不回写用户手动线路偏好：用户选的 direct 失败只在本次提示「已回落代理线路」，TTL 后仍重新探测
         }
-        await created.setLooping(true);
+        final active = created;
+        unawaited(active.setLooping(true));
         if (!mounted) {
-          await created.dispose();
+          await active.dispose();
           return;
         }
         _retryCount[i] = 0;
         final label = route == 'proxy' ? '代理' : (route == 'local' ? '本地' : 'CDN');
         setState(() {
-          _controllers[i] = created;
+          _controllers[i] = active;
           _controllerProxy[i] = route == 'proxy';
           _routeTag[i] = label;
           _notice[i] = route == 'proxy' && info.route != 'proxy' ? '已回落代理线路' : null;
         });
-        created.addListener(() {
-          if (!mounted || _controllers[i] != created) return;
-          final v = created.value;
+        active.addListener(() {
+          if (!mounted || _controllers[i] != active) return;
+          final v = active.value;
           if (v.hasError) {
             _scheduleRetry(i);
             return;
           }
-          if (v.isInitialized && v.position.inSeconds > 0) {
+          if (v.isInitialized && v.position.inSeconds > 0 && v.position.inSeconds % 2 == 0) {
             PlaybackResume.save(p.it.src, p.it.id, v.position);
           }
         });
@@ -319,8 +356,8 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
             if (mounted) setState(() => _notice.remove(i));
           });
         }
-        c = created;
-        // 续播：恢复上次进度（太短不恢复）
+        c = active;
+        // 续播：恢复上次进度（太短不恢复）；不阻塞起播
         try {
           final sec = await PlaybackResume.load(p.it.src, p.it.id);
           if (sec > 3 && c.value.duration.inSeconds > sec + 2) {
@@ -328,14 +365,14 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
           }
         } catch (_) {}
       } catch (_) {
-        try { await created.dispose(); } catch (_) {}
+        try { await created?.dispose(); } catch (_) {}
         if (mounted) setState(() => _notice[i] = '播放失败 · 点击重试');
       } finally {
         _loading.remove(i);
       }
     }
     if (!mounted || c == null || !c.value.isInitialized) return;
-    if (play && _index == i) {
+    if (play && _index == i && !Privacy.enabled.value) {
       await c.play();
       if (mounted) setState(() {});
     }
@@ -434,11 +471,23 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
     }
   }
 
-  void _disposeFar(int around) {
-    for (final i in _controllers.keys.where((i) => (i - around).abs() > 2).toList()) {
+  Future<void> _disposeFar(int around) async {
+    // 同时存活 ≤3（当前页 ±1）；串行释放并清理预取缓存
+    final far = _controllers.keys.where((i) => (i - around).abs() > 1).toList();
+    for (final i in far) {
       final c = _controllers.remove(i);
-      c?.dispose();
+      _controllerProxy.remove(i);
+      _prepared.remove(i);
+      _preparedProxy.remove(i);
+      _prepFutures.remove(i);
+      _prepFuturesProxy.remove(i);
+      try { await c?.dispose(); } catch (_) {}
     }
+    // 清理离当前页很远的准备缓存，避免随滑动无限增长
+    _prepared.removeWhere((k, _) => (k - around).abs() > 6);
+    _preparedProxy.removeWhere((k, _) => (k - around).abs() > 6);
+    _prepFutures.removeWhere((k, _) => (k - around).abs() > 6);
+    _prepFuturesProxy.removeWhere((k, _) => (k - around).abs() > 6);
   }
 
   void _onPageChanged(int i) {
@@ -447,7 +496,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
     setState(() => _index = i);
     _ensure(i, play: true);
     _prefetchAround(i);
-    _disposeFar(i);
+    unawaited(_disposeFar(i));
     if (i >= _items.length - 3 && !_end && !_loadingMore) _load();
   }
 
@@ -473,6 +522,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
 
   @override
   void dispose() {
+    Privacy.enabled.removeListener(_onPrivacyChanged);
     for (final i in _controllers.keys) {
       _savePosition(i);
     }

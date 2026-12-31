@@ -26,7 +26,7 @@ Xcode 里：
 1. 左侧选 **Runner** target → **Signing & Capabilities**
 2. 勾选 Automatically manage signing
 3. Team → Add an Account → 登录你的普通 Apple ID（免费 Personal Team）
-4. Bundle Identifier 改成一个唯一的，例如 `com.example.mediahub`（不要和别人的冲突）
+4. Bundle Identifier 改成一个唯一的，例如 `com.hexin.mediahub`（不要和别人的冲突）
 5. 数据线连接 iPhone，顶部设备选你的 iPhone，点击 Run（▶）
 
 也可以命令行：
@@ -51,7 +51,7 @@ http://<你的服务端地址>:8890
 flutter run --dart-define=MH_API=http://<你的服务端地址>:8890
 ```
 
-iOS 已配置 `NSAllowsArbitraryLoads` 与本地网络权限，用来访问本地 HTTP 服务；只用于个人局域网使用。
+iOS 已配置 `NSAllowsArbitraryLoads` 与本地网络权限，用来访问家里的 HTTP 服务；只用于个人局域网使用。
 
 ## 当前已实现（P1）
 

@@ -73,7 +73,14 @@ class MediaHubApi {
   }
 
   static final Map<String, String> _imgRouteCache = {};
+  static final Map<String, int> _imgRouteExp = {};
   static final Map<String, bool> _imgWebviewCache = {};
+  static final Map<String, int> _imgWebviewExp = {};
+  static final Map<String, int> _imgFallbackHits = {};
+  static final Map<String, Future<Map<String, String>>> _routeInflight = {};
+  static const int routeTtlMs = 10 * 60 * 1000;
+  static const int routeFailTtlMs = 60 * 1000;
+  static const int imageFallbackTtlMs = 30 * 1000;
 
   static String localImageRoute(String url) {
     final u = url.trim();
@@ -86,60 +93,111 @@ class MediaHubApi {
     return '';
   }
 
-  static void clearImageRouteCache(String src) { _imgRouteCache.remove(src); _imgWebviewCache.remove(src); }
+  static void clearImageRouteCache(String src) {
+    _imgRouteCache.remove(src);
+    _imgRouteExp.remove(src);
+    _imgWebviewCache.remove(src);
+    _imgWebviewExp.remove(src);
+    _imgFallbackHits.remove(src);
+  }
 
+  /// 图片直连失败：连续 2 次才熔断降级为 proxy，TTL 30s 到期重新探测；不永久改路由。
   static void noteImageFallback(String src) {
-    if (src.isNotEmpty) _imgRouteCache[src] = 'proxy';
+    if (src.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final last = _imgRouteExp[src] ?? 0;
+    final hits = (now < last ? (_imgFallbackHits[src] ?? 0) : 0) + 1;
+    _imgFallbackHits[src] = hits;
+    if (hits >= 2) {
+      _imgRouteCache[src] = 'proxy';
+      _imgRouteExp[src] = now + imageFallbackTtlMs;
+    } else {
+      // 记录失败窗口，但不锁定路由
+      _imgRouteExp[src] = now + imageFallbackTtlMs;
+    }
   }
 
   /// 上报实际线路耗时，后端据此按源选最快 CDN/代理。
-  Future<void> reportRoute(String src, String kind, String route, int ms, bool ok) async {
+  Future<void> reportRoute(String src, String kind, String route, int ms, bool ok, {Map<String, dynamic>? extra}) async {
     if (src.isEmpty || route.isEmpty) return;
     try {
       final uri = Uri.parse('$baseUrl/api/net/report');
+      final body = <String, dynamic>{'src': src, 'kind': kind, 'route': route, 'ms': ms, 'ok': ok};
+      if (extra != null) body.addAll(extra);
       await http.post(uri,
           headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({'src': src, 'kind': kind, 'route': route, 'ms': ms, 'ok': ok}))
+          body: jsonEncode(body))
           .timeout(const Duration(seconds: 3));
     } catch (_) {}
+  }
+
+  /// /api/net/route 合并请求 + in-flight 去重：同一源并发只发一次。
+  static Future<Map<String, String>> _loadRouteInfo(String src) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final hasImg = _imgRouteCache.containsKey(src) && now < (_imgRouteExp[src] ?? 0);
+    final hasWv = _imgWebviewCache.containsKey(src) && now < (_imgWebviewExp[src] ?? 0);
+    if (hasImg && hasWv) {
+      return {'img': _imgRouteCache[src]!, 'img_webview': '${_imgWebviewCache[src]}'};
+    }
+    final pending = _routeInflight[src];
+    if (pending != null) return pending;
+    final fut = () async {
+      try {
+        final d = await MediaHubApi.instance._getJson(
+            '/api/net/route?src=${Uri.encodeQueryComponent(src)}',
+            timeout: const Duration(seconds: 6));
+        var r = 'proxy';
+        var w = false;
+        if (d is Map) {
+          final v = '${d['img'] ?? 'proxy'}';
+          if (v == 'direct' || v == 'local') r = v;
+          w = d['img_webview'] == true;
+        }
+        final t = DateTime.now().millisecondsSinceEpoch;
+        _imgRouteCache[src] = r;
+        _imgRouteExp[src] = t + routeTtlMs;
+        _imgWebviewCache[src] = w;
+        _imgWebviewExp[src] = t + routeTtlMs;
+        return {'img': r, 'img_webview': '$w'};
+      } catch (_) {
+        final t = DateTime.now().millisecondsSinceEpoch;
+        final r = _imgRouteCache[src] ?? 'proxy';
+        _imgRouteCache[src] = r;
+        _imgRouteExp[src] = t + routeFailTtlMs;
+        final w = _imgWebviewCache[src] ?? false;
+        _imgWebviewCache[src] = w;
+        _imgWebviewExp[src] = t + routeFailTtlMs;
+        return {'img': r, 'img_webview': '$w'};
+      } finally {
+        _routeInflight.remove(src);
+      }
+    }();
+    _routeInflight[src] = fut;
+    return fut;
   }
 
   Future<String> imageRoute(String src, String url) async {
     final local = localImageRoute(url);
     if (local.isNotEmpty) return local;
     if (src.isEmpty) return 'proxy';
-    if (_imgRouteCache.containsKey(src)) return _imgRouteCache[src]!;
-    try {
-      final d = await _getJson('/api/net/route?src=${Uri.encodeQueryComponent(src)}', timeout: const Duration(seconds: 6));
-      var r = 'proxy';
-      if (d is Map) {
-        final v = '${d['img'] ?? 'proxy'}';
-        if (v == 'direct' || v == 'local') r = v;
-        _imgWebviewCache[src] = d['img_webview'] == true;
-      }
-      _imgRouteCache[src] = r;
-      return r;
-    } catch (_) {
-      _imgRouteCache[src] = 'proxy';
-      return 'proxy';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_imgRouteCache.containsKey(src) && now < (_imgRouteExp[src] ?? 0)) {
+      return _imgRouteCache[src]!;
     }
+    final info = await _loadRouteInfo(src);
+    final v = info['img'] ?? 'proxy';
+    return (v == 'direct' || v == 'local') ? v : 'proxy';
   }
 
   /// 只有后端显式配置允许的源才启用 WebView 图片兜底，默认不启用。
   Future<bool> imageWebviewAllowed(String src) async {
     if (src.isEmpty) return false;
-    if (_imgWebviewCache.containsKey(src)) return _imgWebviewCache[src]!;
-    try {
-      final d = await _getJson('/api/net/route?src=${Uri.encodeQueryComponent(src)}', timeout: const Duration(seconds: 6));
-      if (d is Map) {
-        _imgWebviewCache[src] = d['img_webview'] == true;
-        final v = '${d['img'] ?? ''}';
-        if (v == 'direct' || v == 'local') _imgRouteCache[src] = v;
-      }
-    } catch (_) {
-      _imgWebviewCache[src] = false;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_imgWebviewCache.containsKey(src) && now < (_imgWebviewExp[src] ?? 0)) {
+      return _imgWebviewCache[src] ?? false;
     }
-    return _imgWebviewCache[src] ?? false;
+    final info = await _loadRouteInfo(src);
+    return info['img_webview'] == 'true';
   }
 
   Future<dynamic> _getJson(String path, {Duration timeout = const Duration(seconds: 30)}) async {
@@ -262,11 +320,10 @@ class MediaHubApi {
     return ListResult(items, hasMore);
   }
 
-  /// 打开详情后预取 m3u8，提前建立连接；失败不影响页面。
+  /// 打开详情后预取 playInfo（url/headers/route），写入客户端 LRU；失败不影响页面。
   Future<void> prefetchPlaylist(String src, String id, {int ep = 1}) async {
     try {
-      final r = await http.get(Uri.parse(m3u8Url(src, id, ep: ep)), headers: extraHeaders).timeout(const Duration(seconds: 8));
-      if (r.statusCode >= 400) return;
+      await MediaHubApi.instance.playInfo(src, id, ep: ep);
     } catch (_) {
       // 预取失败不传播
     }
@@ -305,8 +362,27 @@ extension MediaHubApiSubtitles on MediaHubApi {
 }
 
 String? subtitleTextAt(List<SubtitleCue> cues, double seconds) {
-  for (final c in cues) {
+  if (cues.isEmpty) return null;
+  // 字幕按 start 升序：二分定位后检查相邻项，避免每个 position tick 全量扫描
+  var lo = 0;
+  var hi = cues.length - 1;
+  var idx = -1;
+  while (lo <= hi) {
+    final mid = (lo + hi) >> 1;
+    if (cues[mid].start <= seconds) {
+      idx = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (idx >= 0) {
+    final c = cues[idx];
     if (seconds >= c.start && seconds < c.end) return c.text;
+    if (idx + 1 < cues.length) {
+      final n = cues[idx + 1];
+      if (seconds >= n.start && seconds < n.end) return n.text;
+    }
   }
   return null;
 }
@@ -431,8 +507,23 @@ class PlayInfo {
 }
 
 extension MediaHubPlayInfoApi on MediaHubApi {
+  static final Map<String, ({PlayInfo info, int exp})> _cache = {};
+  static const int _ttlMs = 8 * 60 * 1000;
+  static const int _maxEntries = 64;
+
+  static void clearCache() => _cache.clear();
+
   /// 播放地址解析：非解密源直连 CDN + 携带必要请求头；解密源返回 NAS 代理地址。
+  /// 客户端 LRU 缓存 (src,id,ep,epid,forceProxy,forceDirect) → PlayInfo，TTL 8min。
   Future<PlayInfo> playInfo(String src, String id, {int ep = 1, String? epid, bool forceProxy = false, bool forceDirect = false}) async {
+    final key = '$src|$id|$ep|${epid ?? ''}|${forceProxy ? 1 : 0}|${forceDirect ? 1 : 0}';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final hit = _cache[key];
+    if (hit != null && now < hit.exp) {
+      _cache.remove(key);
+      _cache[key] = hit; // LRU 触达
+      return hit.info;
+    }
     try {
       final q = {
         'src': src,
@@ -452,10 +543,23 @@ extension MediaHubPlayInfoApi on MediaHubApi {
         if (d['headers'] is Map) {
           (d['headers'] as Map).forEach((k, v) => hd['$k'] = '$v');
         }
-        return PlayInfo(u, hd, '${d['route'] ?? 'proxy'}');
+        final info = PlayInfo(u, hd, '${d['route'] ?? 'proxy'}');
+        _put(key, info, now);
+        return info;
       }
     } catch (_) {}
-    return PlayInfo(MediaHubApi.playUrl(src, id, ep: ep), const {}, src == 'av' || src == 'local' ? 'local' : 'proxy');
+    final fb = PlayInfo(MediaHubApi.playUrl(src, id, ep: ep), const {}, src == 'av' || src == 'local' ? 'local' : 'proxy');
+    // 失败结果只缓存 30s，避免长时间锁死
+    _put(key, fb, now, ttlMs: 30 * 1000);
+    return fb;
+  }
+
+  void _put(String key, PlayInfo info, int now, {int? ttlMs}) {
+    _cache.remove(key);
+    _cache[key] = (info: info, exp: now + (ttlMs ?? _ttlMs));
+    while (_cache.length > _maxEntries) {
+      _cache.remove(_cache.keys.first);
+    }
   }
 }
 

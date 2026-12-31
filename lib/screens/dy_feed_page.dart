@@ -6,6 +6,7 @@ import '../player/mh_video.dart';
 
 import '../api/mediahub_api.dart';
 import '../models/models.dart';
+import '../state/privacy.dart';
 import '../theme/tokens.dart';
 import '../widgets/media_card.dart';
 import '../widgets/privacy_eye.dart';
@@ -32,14 +33,28 @@ class _DyFeedPageState extends State<DyFeedPage> {
     super.initState();
     _index = widget.initialIndex.clamp(0, widget.items.isEmpty ? 0 : widget.items.length - 1);
     _pageController = PageController(initialPage: _index);
+    Privacy.enabled.addListener(_onPrivacyChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _ensure(_index, play: true);
       _ensure(_index + 1);
     });
   }
 
+  void _onPrivacyChanged() {
+    if (!mounted) return;
+    if (Privacy.enabled.value) {
+      for (final c in _controllers.values) {
+        if (c.value.isPlaying) c.pause();
+      }
+      if (mounted) setState(() {});
+    } else {
+      _ensure(_index, play: true);
+    }
+  }
+
   Future<void> _ensure(int i, {bool play = false}) async {
     if (i < 0 || i >= widget.items.length) return;
+    if (Privacy.enabled.value && _controllers[i] == null) return;
     var c = _controllers[i];
     if (c == null) {
       if (_loading.contains(i)) return;
@@ -55,11 +70,19 @@ class _DyFeedPageState extends State<DyFeedPage> {
           await created.initialize();
         } catch (_) {
           if (info.route == 'proxy') rethrow;
-          try { await created.dispose(); } catch (_) {}
-          created = MhVideoController.networkUrl(Uri.parse(MediaHubApi.playUrl(widget.source.key, vid, ep: epNo)));
-          await created.initialize();
+          final fallback = MediaHubApi.playUrl(widget.source.key, vid, ep: epNo);
+          var switched = false;
+          try {
+            await created.openUrl(fallback, newHeaders: const {});
+            switched = true;
+          } catch (_) {}
+          if (!switched) {
+            try { await created.dispose(); } catch (_) {}
+            created = MhVideoController.networkUrl(Uri.parse(fallback));
+            await created.initialize();
+          }
         }
-        await created.setLooping(true);
+        unawaited(created.setLooping(true));
         if (!mounted) {
           await created.dispose();
           return;
@@ -73,7 +96,7 @@ class _DyFeedPageState extends State<DyFeedPage> {
       }
     }
     if (!mounted || c == null || !c.value.isInitialized) return;
-    if (play && _index == i) {
+    if (play && _index == i && !Privacy.enabled.value) {
       await c.play();
     }
   }
@@ -94,6 +117,7 @@ class _DyFeedPageState extends State<DyFeedPage> {
 
   @override
   void dispose() {
+    Privacy.enabled.removeListener(_onPrivacyChanged);
     for (final c in _controllers.values) {
       c.dispose();
     }

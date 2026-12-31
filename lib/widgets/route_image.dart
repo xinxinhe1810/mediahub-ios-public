@@ -169,7 +169,7 @@ class _RouteImageState extends State<RouteImage> {
   void _scheduleDirectTimeout() {
     _slowTimer?.cancel();
     if (_route != 'direct') return;
-    _slowTimer = Timer(const Duration(seconds: 5), () {
+    _slowTimer = Timer(const Duration(seconds: 3), () {
       if (mounted && !_loaded && _route == 'direct') _fallbackToProxy();
     });
   }

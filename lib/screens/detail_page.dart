@@ -10,6 +10,7 @@ import '../services/route_prefs.dart';
 import '../api/mediahub_api.dart';
 import '../models/models.dart';
 import '../services/playback_resume.dart';
+import '../state/privacy.dart';
 import '../theme/tokens.dart';
 import '../widgets/media_card.dart';
 import '../widgets/route_image.dart';
@@ -52,6 +53,8 @@ class _DetailPageState extends State<DetailPage> {
   String _inlineRoute = 'proxy';
   String? _routeManual;
   String _inlineUrl = '';
+  int _lastSaveMs = 0;
+  bool _wasPlayingBeforePrivacy = false;
   String? _verdict;
   bool _tasteBusy = false;
   bool _subbed = false;
@@ -70,11 +73,28 @@ class _DetailPageState extends State<DetailPage> {
   @override
   void initState() {
     super.initState();
+    Privacy.enabled.addListener(_onPrivacyChanged);
     _load();
+  }
+
+  void _onPrivacyChanged() {
+    if (!mounted) return;
+    final c = _inlineCtrl;
+    if (c == null) return;
+    if (Privacy.enabled.value) {
+      _wasPlayingBeforePrivacy = c.value.isPlaying;
+      if (c.value.isPlaying) c.pause();
+      if (mounted) setState(() { _inlinePlaying = false; });
+    } else if (_wasPlayingBeforePrivacy && c.value.isInitialized) {
+      c.play();
+      if (mounted) setState(() { _inlinePlaying = true; });
+      _wasPlayingBeforePrivacy = false;
+    }
   }
 
   @override
   void dispose() {
+    Privacy.enabled.removeListener(_onPrivacyChanged);
     final c = _inlineCtrl;
     if (c != null && c.value.isInitialized && c.value.position.inSeconds > 0) {
       PlaybackResume.save(widget.source.key, _vid, c.value.position, force: true);
@@ -88,7 +108,11 @@ class _DetailPageState extends State<DetailPage> {
     if (!mounted || _inlineCtrl == null) return;
     final v = _inlineCtrl!.value;
     if (v.isInitialized && v.position.inSeconds > 0) {
-      PlaybackResume.save(widget.source.key, _vid, v.position);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (now - _lastSaveMs >= 1000) {
+        _lastSaveMs = now;
+        PlaybackResume.save(widget.source.key, _vid, v.position);
+      }
     }
     final cue = subtitleTextAt(_subCues, v.position.inMilliseconds / 1000.0);
     if (v.isPlaying != _inlinePlaying || cue != _cueText) {
@@ -186,7 +210,7 @@ class _DetailPageState extends State<DetailPage> {
       _cueText = null;
     });
     final lineId = d.lines.isNotEmpty ? d.lines[_lineIdx.clamp(0, d.lines.length - 1)]['id'] : null;
-    _routeManual = await RoutePrefs.manualVideo(widget.source.key);
+    _routeManual = RoutePrefs.videoSync(widget.source.key) ?? await RoutePrefs.manualVideo(widget.source.key);
     final t0 = DateTime.now();
     final info = await MediaHubApi.instance.playInfo(widget.source.key, _vid, ep: ep, epid: lineId,
         forceProxy: _routeManual == 'proxy', forceDirect: _routeManual == 'direct');
@@ -204,8 +228,6 @@ class _DetailPageState extends State<DetailPage> {
       } catch (_) {
         // 直连失败/AVPlayer 拒绝该头时，自动回落到 NAS 代理地址
         if (info.route == 'proxy') rethrow;
-        c.removeListener(_onInlineTick);
-        await c.dispose();
         if (!mounted || seq != _inlineSeq) return;
         final fallback = PlayInfo(
           MediaHubApi.playUrl(widget.source.key, _vid, ep: ep),
@@ -215,13 +237,23 @@ class _DetailPageState extends State<DetailPage> {
         _inlineUrl = fallback.url;
         _inlineHeaders = const {};
         _inlineRoute = fallback.route;
-        c = MhVideoController.networkUrl(Uri.parse(fallback.url));
-        _inlineCtrl = c;
-        c.addListener(_onInlineTick);
-        await c.initialize();
+        var switched = false;
+        try {
+          await c.openUrl(fallback.url, newHeaders: const {});
+          switched = true;
+        } catch (_) {}
+        if (!switched) {
+          c.removeListener(_onInlineTick);
+          try { await c.dispose(); } catch (_) {}
+          c = MhVideoController.networkUrl(Uri.parse(fallback.url));
+          _inlineCtrl = c;
+          c.addListener(_onInlineTick);
+          await c.initialize();
+        }
       }
       MediaHubApi.instance.reportRoute(widget.source.key, 'video', _inlineRoute,
-          DateTime.now().difference(t0).inMilliseconds, true);
+          DateTime.now().difference(t0).inMilliseconds, true,
+          extra: {'kernel': c.kernel, 'open_ms': c.lastOpenMs, 'ready_ms': c.lastReadyMs});
       if (!mounted || seq != _inlineSeq) {
         await c.dispose();
         return;
@@ -397,7 +429,7 @@ class _DetailPageState extends State<DetailPage> {
                                   children: [
                                     Container(color: const Color(0xFF153A37)),
                                     if (_inlineEp == 0) ...[
-                                      if (cover.isNotEmpty) PrivacyBlur(child: Image.network(cover, fit: BoxFit.cover)),
+                                      if (cover.isNotEmpty) PrivacyBlur(child: Image.network(cover, fit: BoxFit.cover, cacheWidth: 720, errorBuilder: (_, __, ___) => const SizedBox.shrink())),
                                       Container(color: Colors.black.withValues(alpha: .16)),
                                       Center(
                                         child: InkWell(
