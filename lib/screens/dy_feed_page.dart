@@ -8,6 +8,7 @@ import '../api/mediahub_api.dart';
 import '../models/models.dart';
 import '../state/privacy.dart';
 import '../theme/tokens.dart';
+import '../widgets/confirm_unlike.dart';
 import '../widgets/route_image.dart';
 import '../widgets/media_card.dart';
 import '../widgets/privacy_eye.dart';
@@ -130,9 +131,13 @@ class _DyFeedPageState extends State<DyFeedPage> {
     if (i < 0 || i >= widget.items.length) return;
     final it = widget.items[i];
     final was = _liked.contains(i);
+    if (was) {
+      final ok = await confirmUnlike(context, title: it.title);
+      if (!ok || !mounted) return;
+    }
     setState(() { if (was) { _liked.remove(i); } else { _liked.add(i); } });
     try {
-      await MediaHubApi.instance.tasteSet(src: it.src, vid: it.id, verdict: was ? '' : 'like', title: it.title, cover: it.cover);
+      await MediaHubApi.instance.tasteSet(src: it.src, vid: it.id, verdict: was ? '' : 'like', title: it.title, cover: it.cover, confirmed: was);
     } catch (_) {
       if (mounted) setState(() { if (was) { _liked.add(i); } else { _liked.remove(i); } });
     }

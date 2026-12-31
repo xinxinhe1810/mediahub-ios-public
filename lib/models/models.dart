@@ -151,6 +151,7 @@ class MediaDetail {
   final List<Episode> eps;
   final List<MediaItem> related;
   final List<String> imgs;
+  final List<Map<String, String>> imgsMeta;
   final bool playable;
   final String author;
   final String authorId;
@@ -167,6 +168,7 @@ class MediaDetail {
     required this.eps,
     required this.related,
     this.imgs = const [],
+    this.imgsMeta = const [],
     required this.playable,
     required this.author,
     this.authorId = '',
@@ -199,6 +201,21 @@ class MediaDetail {
         if ('$e'.trim().isNotEmpty) imgs.add('$e');
       }
     }
+    final imgsMeta = <Map<String, String>>[];
+    if (j['imgs_meta'] is List) {
+      for (final m in (j['imgs_meta'] as List)) {
+        if (m is Map) {
+          imgsMeta.add({
+            'vid': '${m['vid'] ?? ''}',
+            'link': '${m['link'] ?? ''}',
+            'title': '${m['title'] ?? m['link_title'] ?? ''}',
+            'label': '${m['label'] ?? m['link_label'] ?? ''}',
+          });
+        } else {
+          imgsMeta.add(const {});
+        }
+      }
+    }
     final lines = <Map<String, String>>[];
     if (j['lines'] is List) {
       for (final l in (j['lines'] as List)) {
@@ -218,6 +235,7 @@ class MediaDetail {
       eps: eps,
       related: rel,
       imgs: imgs,
+      imgsMeta: imgsMeta,
       playable: j['playable'] != false,
       author: '${j['author'] ?? ''}',
       authorId: '${j['author_id'] ?? ''}',

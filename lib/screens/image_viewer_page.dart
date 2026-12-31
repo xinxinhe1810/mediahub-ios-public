@@ -10,11 +10,15 @@ class ImageViewerPage extends StatefulWidget {
   final List<String> images;
   final int initialIndex;
   final String title;
+  final ValueChanged<int>? onOpenChild;
+  final bool Function(int index)? hasChildAt;
   const ImageViewerPage({
     super.key,
     required this.images,
     this.initialIndex = 0,
     this.title = '',
+    this.onOpenChild,
+    this.hasChildAt,
   });
 
   @override
@@ -177,6 +181,10 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (widget.onOpenChild != null && (widget.hasChildAt == null || widget.hasChildAt!(_index))) ...[
+                        _glassTextButton('进入详情 ›', () => widget.onOpenChild!(_index)),
+                        const SizedBox(height: 10),
+                      ],
                       if (widget.images.length > 1)
                         Text('${_index + 1} / ${widget.images.length}', style: const TextStyle(color: Colors.white70, fontSize: 11)),
                       const SizedBox(height: 8),
@@ -344,22 +352,32 @@ class _ProgressiveImageState extends State<_ProgressiveImage> {
     if (widget.loadOriginal && !oldWidget.loadOriginal) _loadOrig();
   }
 
+  int _reqGen = 0;
+
   Future<void> _loadOrig() async {
     if (_origReady || _loading) return;
+    final gen = ++_reqGen;
+    var failed = false;
     setState(() { _loading = true; _origFailed = false; });
     try {
       await precacheImage(
         NetworkImage(_orig),
         context,
         onError: (_, __) {
-          if (mounted) setState(() { _origFailed = true; _loading = false; });
-          widget.onOriginalState?.call(false);
+          failed = true;
         },
       );
-      if (mounted) setState(() { _origReady = true; _loading = false; });
+      if (!mounted || gen != _reqGen) return;
+      if (failed) {
+        setState(() { _origFailed = true; _loading = false; });
+        widget.onOriginalState?.call(false);
+        return;
+      }
+      setState(() { _origReady = true; _loading = false; });
       widget.onOriginalState?.call(true);
     } catch (_) {
-      if (mounted) setState(() { _origFailed = true; _loading = false; });
+      if (!mounted || gen != _reqGen) return;
+      setState(() { _origFailed = true; _loading = false; });
       widget.onOriginalState?.call(false);
     }
   }

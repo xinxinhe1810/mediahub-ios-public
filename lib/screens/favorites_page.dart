@@ -5,6 +5,7 @@ import '../api/mediahub_api.dart';
 import '../data/sources.dart';
 import '../models/models.dart';
 import '../theme/tokens.dart';
+import '../widgets/confirm_unlike.dart';
 import '../widgets/route_image.dart';
 import '../widgets/privacy_eye.dart';
 import 'author_gallery_pages.dart';
@@ -39,8 +40,13 @@ class _FavoritesPageState extends State<FavoritesPage> {
   }
 
   Future<void> _remove(Map<String, dynamic> it) async {
+    final isLike = _verdict == 'like';
+    if (isLike) {
+      final ok = await confirmUnlike(context, title: '${it['title'] ?? ''}');
+      if (!ok || !mounted) return;
+    }
     try {
-      await MediaHubApi.instance.tasteSet(src: '${it['src']}', vid: '${it['id']}', verdict: '');
+      await MediaHubApi.instance.tasteSet(src: '${it['src']}', vid: '${it['id']}', verdict: '', confirmed: isLike);
       if (mounted) setState(() => _items = _items.where((x) => x != it).toList());
     } catch (_) {}
   }

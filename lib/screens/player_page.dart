@@ -7,8 +7,10 @@ import '../player/mh_video.dart';
 import '../services/playback_resume.dart';
 
 import '../api/mediahub_api.dart';
+import '../models/models.dart';
 import '../services/route_prefs.dart';
 import '../theme/tokens.dart';
+import '../widgets/glass_surface.dart';
 
 class PlayerPage extends StatefulWidget {
   final String url;
@@ -20,6 +22,8 @@ class PlayerPage extends StatefulWidget {
   final String route;
   final Duration initialPosition;
   final int initialEp;
+  final List<Episode> episodes;
+  final Set<int> doneEps;
   /// 传入已初始化的内联播放器控制器时直接复用，全屏不再重新加载。
   final MhVideoController? controller;
   const PlayerPage({
@@ -33,6 +37,8 @@ class PlayerPage extends StatefulWidget {
     this.route = 'proxy',
     this.initialPosition = Duration.zero,
     this.initialEp = 1,
+    this.episodes = const [],
+    this.doneEps = const {},
     this.controller,
   });
 
@@ -59,14 +65,67 @@ class _PlayerPageState extends State<PlayerPage> {
   int _lastSaveMs = 0;
   bool _ownsController = true;
   bool _switchingRoute = false;
+  bool _epDrawerOpen = false;
+  int _epRange = 0;
+  int _curEp = 1;
 
   bool get _isLandscape => MediaQuery.of(context).orientation == Orientation.landscape;
+
+  Future<void> _switchEpisode(Episode ep) async {
+    final targetEp = ep.ep > 0 ? ep.ep : 1;
+    if (targetEp == _curEp || widget.src.isEmpty || widget.id.isEmpty) {
+      setState(() => _epDrawerOpen = false);
+      return;
+    }
+    // 先保存旧分集独立进度
+    if (_ready) {
+      await PlaybackResume.save(widget.src, widget.id, _controller.value.position, ep: _curEp, force: true);
+    }
+    setState(() {
+      _epDrawerOpen = false;
+      _switchingRoute = true;
+    });
+    try {
+      final info = await MediaHubApi.instance.playInfo(widget.src, widget.id, ep: targetEp, epid: ep.id);
+      final savedSec = await PlaybackResume.load(widget.src, widget.id, ep: targetEp);
+      final nextCtrl = MhVideoController.networkUrl(Uri.parse(info.url), httpHeaders: info.headers);
+      await nextCtrl.initialize();
+      await nextCtrl.setMuted(_muted);
+      await nextCtrl.setPlaybackSpeed(_speed);
+      if (savedSec > 3) await nextCtrl.seekTo(Duration(seconds: savedSec));
+      await nextCtrl.play();
+      final oldCtrl = _controller;
+      final ownedOld = _ownsController;
+      if (!mounted) {
+        await nextCtrl.dispose();
+        return;
+      }
+      oldCtrl.removeListener(_onTick);
+      if (ownedOld) await oldCtrl.dispose();
+      _controller = nextCtrl;
+      _ownsController = true;
+      _controller.addListener(_onTick);
+      setState(() {
+        _curEp = targetEp;
+        _epRange = ((targetEp - 1) ~/ 24).clamp(0, 999);
+        _route = info.route;
+        _ready = true;
+        _playing = true;
+        _error = false;
+        _switchingRoute = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _switchingRoute = false);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     _route = widget.route;
+    _curEp = widget.initialEp > 0 ? widget.initialEp : 1;
+    _epRange = ((_curEp - 1) ~/ 24).clamp(0, 999);
     final shared = widget.controller;
     if (shared != null && shared.value.isInitialized) {
       _controller = shared;
@@ -308,8 +367,14 @@ class _PlayerPageState extends State<PlayerPage> {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      _overlayTag('线路 1', const Color(0x99000000), big: true),
-                      const SizedBox(width: 6),
+                      if (widget.episodes.length > 1) ...[
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => setState(() => _epDrawerOpen = !_epDrawerOpen),
+                          child: _overlayTag('选集 $_curEp/${widget.episodes.length}', const Color(0x99000000), big: true),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
                     ],
                   ),
                 ),
@@ -470,6 +535,116 @@ class _PlayerPageState extends State<PlayerPage> {
                         textAlign: TextAlign.center,
                         style: const TextStyle(color: Colors.white, fontSize: 15, height: 1.35, fontWeight: FontWeight.w500),
                       ),
+                    ),
+                  ),
+                ),
+              ),
+            if (_epDrawerOpen && widget.episodes.isNotEmpty)
+              Positioned(
+                top: 0,
+                right: 0,
+                bottom: 0,
+                width: _isLandscape ? 222 : 268,
+                child: GlassContainer(
+                  borderRadius: const BorderRadius.horizontal(left: Radius.circular(20)),
+                  blur: 22,
+                  color: const Color(0xD6101218),
+                  child: SafeArea(
+                    left: false,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 10, 8, 6),
+                          child: Row(
+                            children: [
+                              Text('选集 · 第 $_curEp 集', style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700)),
+                              const Spacer(),
+                              IconButton(
+                                onPressed: () => setState(() => _epDrawerOpen = false),
+                                icon: const Icon(Icons.close_rounded, color: Colors.white70, size: 18),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (widget.episodes.length > 24)
+                          SizedBox(
+                            height: 34,
+                            child: ListView.separated(
+                              padding: const EdgeInsets.symmetric(horizontal: 12),
+                              scrollDirection: Axis.horizontal,
+                              itemCount: (widget.episodes.length / 24).ceil(),
+                              separatorBuilder: (_, __) => const SizedBox(width: 6),
+                              itemBuilder: (_, idx) {
+                                final lo = idx * 24 + 1;
+                                final hi = ((idx + 1) * 24).clamp(1, widget.episodes.length);
+                                final on = idx == _epRange;
+                                return GestureDetector(
+                                  onTap: () => setState(() => _epRange = idx),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                    decoration: BoxDecoration(
+                                      color: on ? AppColors.accent.withValues(alpha: .22) : const Color(0x18FFFFFF),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(color: on ? AppColors.accent : const Color(0x22FFFFFF)),
+                                    ),
+                                    child: Text('$lo–$hi', style: TextStyle(color: on ? AppColors.accent : Colors.white70, fontSize: 11, fontWeight: FontWeight.w600)),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        const SizedBox(height: 6),
+                        Expanded(
+                          child: ListView.builder(
+                            padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+                            itemCount: ((widget.episodes.length - _epRange * 24).clamp(0, 24)),
+                            itemBuilder: (_, j) {
+                              final ep = widget.episodes[_epRange * 24 + j];
+                              final epNo = ep.ep > 0 ? ep.ep : (_epRange * 24 + j + 1);
+                              final active = epNo == _curEp;
+                              final dl = widget.doneEps.contains(epNo);
+                              return GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () => _switchEpisode(ep),
+                                child: Container(
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                  decoration: BoxDecoration(
+                                    color: active ? AppColors.accent.withValues(alpha: .2) : const Color(0x12FFFFFF),
+                                    borderRadius: BorderRadius.circular(11),
+                                    border: Border.all(color: active ? AppColors.accent : const Color(0x18FFFFFF)),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Container(
+                                        width: 48,
+                                        height: 27,
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          color: dl ? const Color(0x44145C48) : const Color(0x22FFFFFF),
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        child: Text('$epNo', style: TextStyle(color: active ? AppColors.accent : Colors.white, fontSize: 12, fontWeight: FontWeight.w700)),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(ep.title.isNotEmpty ? ep.title : '第 $epNo 集', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600)),
+                                            Text(dl ? '已下载 · 本地' : '在线', style: TextStyle(color: dl ? AppColors.success : Colors.white54, fontSize: 10)),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),

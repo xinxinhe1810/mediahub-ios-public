@@ -150,22 +150,68 @@ class _Board98PageState extends State<Board98Page> {
                       : RefreshIndicator(
                           color: AppColors.brand,
                           onRefresh: () => _load(reset: true),
-                          child: GridView.builder(
+                          child: ListView.separated(
                             controller: _scroll,
                             physics: const AlwaysScrollableScrollPhysics(),
-                            padding: const EdgeInsets.fromLTRB(14, 10, 14, 28),
+                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
                             itemCount: _items.length + (_loadingMore ? 1 : 0),
-                            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, mainAxisSpacing: 14, crossAxisSpacing: 12, childAspectRatio: 3 / 4 / 1.42),
+                            separatorBuilder: (_, __) => const Divider(height: 1, color: AppColors.border),
                             itemBuilder: (_, i) {
-                              if (i >= _items.length) return const Center(child: CupertinoActivityIndicator(radius: 12));
+                              if (i >= _items.length) {
+                                return const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 14),
+                                  child: Center(child: CupertinoActivityIndicator(radius: 12)),
+                                );
+                              }
                               final it = _items[i];
-                              return MediaCard(
-                                item: it,
-                                src: '98t',
-                                videoRatio: false,
+                              final meta = <String>[
+                                if (it.author.isNotEmpty) it.author,
+                                if (it.date.isNotEmpty) it.date,
+                                if (it.sub.isNotEmpty && it.sub != it.author) it.sub,
+                              ];
+                              final cover = it.cover.isNotEmpty ? MediaHubApi.imageUrl(MediaHubApi.thumbUrl(it.cover, w: 400)) : '';
+                              return InkWell(
                                 onTap: () => Navigator.of(context).push(CupertinoPageRoute(
                                   builder: (_) => Thread98Page(tid: it.id, title: it.title),
                                 )),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 15),
+                                  child: Row(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              it.title,
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, height: 1.48),
+                                            ),
+                                            if (meta.isNotEmpty) ...[
+                                              const SizedBox(height: 8),
+                                              Text(meta.join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: AppColors.text2)),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                      if (cover.isNotEmpty) ...[
+                                        const SizedBox(width: 14),
+                                        SizedBox(
+                                          width: 90,
+                                          height: 120,
+                                          child: ClipRRect(
+                                            borderRadius: BorderRadius.circular(12),
+                                            child: PrivacyBlur(
+                                              child: RouteImage(src: '98t', url: cover, cacheWidth: 320, fit: BoxFit.cover),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
                               );
                             },
                           ),
@@ -236,7 +282,7 @@ class _Thread98PageState extends State<Thread98Page> {
     if (i < local.length && '${local[i]}'.isNotEmpty) return '${local[i]}';
     final imgs = d['imgs'] is List ? d['imgs'] as List : const [];
     if (i >= imgs.length) return '';
-    return '/api/98t/pimg?w=1600&url=${Uri.encodeQueryComponent('${imgs[i]}')}';
+    return '/api/98t/pimg?w=400&url=${Uri.encodeQueryComponent('${imgs[i]}')}';
   }
 
   void _open(int i) {
@@ -309,7 +355,7 @@ class _Thread98PageState extends State<Thread98Page> {
                         shrinkWrap: true,
                         physics: const NeverScrollableScrollPhysics(),
                         itemCount: imgs.length,
-                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3, mainAxisSpacing: 6, crossAxisSpacing: 6, childAspectRatio: 3 / 4),
+                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, mainAxisSpacing: 10, crossAxisSpacing: 10, childAspectRatio: 3 / 4),
                         itemBuilder: (_, i) => InkWell(
                           onTap: () => _open(i),
                           child: ClipRRect(
@@ -341,7 +387,7 @@ class _Thread98PageState extends State<Thread98Page> {
                           child: Container(
                             margin: const EdgeInsets.only(bottom: 8),
                             padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), border: Border.all(color: AppColors.border)),
+                            decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(12), border: Border.all(color: AppColors.border)),
                             child: Row(children: [
                               const Icon(Icons.play_circle_fill_rounded, color: AppColors.brand, size: 24),
                               const SizedBox(width: 8),

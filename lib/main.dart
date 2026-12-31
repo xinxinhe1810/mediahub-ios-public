@@ -17,8 +17,8 @@ Future<void> main() async {
   await Future.wait([ServerConfig.load(), Privacy.load()]);
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
-    statusBarIconBrightness: Brightness.dark,
-    statusBarBrightness: Brightness.light,
+    statusBarIconBrightness: Brightness.light,
+    statusBarBrightness: Brightness.dark,
   ));
   runApp(const MediaHubApp());
   // 首帧后再预建本地代理与缓存索引，不阻塞冷启动
@@ -32,19 +32,28 @@ class MediaHubApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'MediaHub',
-      debugShowCheckedModeBanner: false,
-      theme: buildAppTheme(),
-      home: const HomeShell(),
-      builder: (context, child) {
-        return CupertinoTheme(
-          data: const CupertinoThemeData(
-            primaryColor: AppColors.brand,
-            scaffoldBackgroundColor: AppColors.bg,
-            barBackgroundColor: AppColors.bg,
-          ),
-          child: child ?? const SizedBox.shrink(),
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: AppThemeMode.notifier,
+      builder: (_, mode, __) {
+        final dark = mode != ThemeMode.light;
+        return MaterialApp(
+          title: 'MediaHub',
+          debugShowCheckedModeBanner: false,
+          themeMode: mode,
+          theme: buildAppTheme(dark: false),
+          darkTheme: buildAppTheme(dark: true),
+          home: const HomeShell(),
+          builder: (context, child) {
+            return CupertinoTheme(
+              data: CupertinoThemeData(
+                brightness: dark ? Brightness.dark : Brightness.light,
+                primaryColor: dark ? AppColors.accent : AppColors.lightAccent,
+                scaffoldBackgroundColor: dark ? AppColors.bg : AppColors.lightBg,
+                barBackgroundColor: dark ? AppColors.bg : AppColors.lightBg,
+              ),
+              child: child ?? const SizedBox.shrink(),
+            );
+          },
         );
       },
     );

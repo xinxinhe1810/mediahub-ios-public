@@ -385,13 +385,43 @@ class _RouteImageState extends State<RouteImage> {
     });
   }
 
+  String get _routeTagText => _route == 'local' ? '本地' : (_route == 'direct' ? '直连' : 'CDN');
+
+  Widget _withRouteTag(Widget child) {
+    // 加载完成后不再压封面（源站封面自带 tag），只在加载期放左下角提示路径
+    if (_route.isEmpty || _loaded) return child;
+    final bg = _route == 'local'
+        ? const Color(0xB8145C48)
+        : (_route == 'direct' ? const Color(0x8F0A0E16) : const Color(0xB2244070));
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        child,
+        Positioned(
+          left: 6,
+          bottom: 6,
+          child: IgnorePointer(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+              decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(4)),
+              child: Text(
+                _routeTagText,
+                style: const TextStyle(color: Colors.white, fontSize: 9.5, fontWeight: FontWeight.w600, height: 1.15),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_cur.isEmpty) {
       return widget.errorWidget ?? Container(color: AppColors.surface2, child: const Icon(Icons.image_not_supported_outlined, color: AppColors.text3, size: 20));
     }
     if (_webBytes != null) {
-      return Image.memory(_webBytes!, fit: widget.fit, gaplessPlayback: true);
+      return _withRouteTag(Image.memory(_webBytes!, fit: widget.fit, gaplessPlayback: true));
     }
     if (_webBusy && _webCtrl != null) {
       return Stack(
@@ -419,7 +449,7 @@ class _RouteImageState extends State<RouteImage> {
           _slowTimer?.cancel();
           _loaded = true;
           _report(true);
-          return child;
+          return _withRouteTag(child);
         }
         return _skeleton();
       },

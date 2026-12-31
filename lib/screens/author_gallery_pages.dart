@@ -31,6 +31,41 @@ class _AuthorPageState extends State<AuthorPage> {
   bool _loadingMore = false;
   bool _end = false;
   bool _crawling = false;
+  bool _following = false;
+  bool _followBusy = false;
+  int _filterTab = 0; // 0:作品 1:最新 2:热门 3:图集
+  static const _filterTabs = ['作品', '最新', '热门', '图集'];
+  bool get _supportsFollow => widget.src == 'hjw' || widget.src == '98t' || widget.src == 'caoliu';
+
+  Future<void> _toggleFollow() async {
+    if (_followBusy || !_supportsFollow) return;
+    if (_following) {
+      final ok = await showCupertinoDialog<bool>(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: Text('取消关注 ${widget.name}？'),
+          content: const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text('不再追更新帖，已保存的内容不受影响。'),
+          ),
+          actions: [
+            CupertinoDialogAction(isDefaultAction: true, onPressed: () => Navigator.of(ctx).pop(false), child: const Text('保留关注')),
+            CupertinoDialogAction(isDestructiveAction: true, onPressed: () => Navigator.of(ctx).pop(true), child: const Text('取消关注')),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
+    setState(() => _followBusy = true);
+    try {
+      final aid = widget.authorId.isNotEmpty ? widget.authorId : widget.name;
+      await MediaHubApi.instance.followToggle(src: widget.src, aid: aid, name: widget.name);
+      if (mounted) setState(() => _following = !_following);
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _followBusy = false);
+    }
+  }
 
   @override
   void initState() {
@@ -93,48 +128,127 @@ class _AuthorPageState extends State<AuthorPage> {
   @override
   Widget build(BuildContext context) {
     final src = findSource(widget.src);
+    final isPortrait = _filterTab == 3 || (src != null && (src.group == '短剧类' || src.group == '图集类' || src.group == '帖子类'));
+    final displayItems = _filterTab == 1
+        ? _items.reversed.toList()
+        : (_filterTab == 3 ? _items.where((x) => x.kind == 'image' || x.type == 'image' || x.type == 'gallery').toList() : _items);
+    final shown = displayItems.isNotEmpty ? displayItems : _items;
     return Scaffold(
       backgroundColor: AppColors.bg,
       appBar: AppBar(
         backgroundColor: AppColors.bg,
         surfaceTintColor: Colors.transparent,
-        title: Text('作者 · ${widget.name}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-        actions: [
-          if (widget.src == '98t' || widget.src == 'hjw')
-            TextButton(onPressed: _crawling ? null : _crawl, child: Text(_crawling ? '抓取中…' : '抓取新帖', style: const TextStyle(fontSize: 11))),
+        title: const Text('作者', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+        actions: const [PrivacyEyeButton()],
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 8, 18, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 64,
+                      height: 64,
+                      alignment: Alignment.center,
+                      decoration: const BoxDecoration(color: AppColors.brand100, shape: BoxShape.circle),
+                      child: Text(
+                        widget.name.isNotEmpty ? widget.name.substring(0, 1) : '作',
+                        style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: AppColors.accent),
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(widget.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+                          const SizedBox(height: 4),
+                          Text(src?.name ?? widget.src, style: const TextStyle(fontSize: 12, color: AppColors.text2)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                if (_supportsFollow) ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      FilledButton(
+                        onPressed: _followBusy ? null : _toggleFollow,
+                        child: Text(_following ? '已关注' : '＋ 关注'),
+                      ),
+                      const SizedBox(width: 10),
+                      OutlinedButton(
+                        onPressed: _crawling ? null : _crawl,
+                        child: Text(_crawling ? '抓取中…' : '抓取新帖'),
+                      ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 12),
+                SizedBox(
+                  height: 36,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _filterTabs.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    itemBuilder: (_, idx) {
+                      final on = idx == _filterTab;
+                      return ChoiceChip(
+                        label: Text(_filterTabs[idx]),
+                        selected: on,
+                        onSelected: (_) => setState(() => _filterTab = idx),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: _loading && _items.isEmpty
+                ? const Center(child: CupertinoActivityIndicator())
+                : shown.isEmpty
+                    ? const Center(child: Text('没有找到该作者的作品', style: TextStyle(color: AppColors.text3, fontSize: 12)))
+                    : GridView.builder(
+                        controller: _scroll,
+                        padding: const EdgeInsets.fromLTRB(14, 6, 14, 28),
+                        itemCount: shown.length + (_loadingMore ? 1 : 0),
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 2,
+                          mainAxisSpacing: 14,
+                          crossAxisSpacing: 12,
+                          childAspectRatio: isPortrait ? (3 / 4) / 1.42 : (16 / 9) / 1.68,
+                        ),
+                        itemBuilder: (_, i) {
+                          if (i >= shown.length) return const Center(child: CupertinoActivityIndicator(radius: 12));
+                          final it = shown[i];
+                          return MediaCard(
+                            item: it,
+                            src: it.src.isNotEmpty ? it.src : widget.src,
+                            videoRatio: !isPortrait,
+                            onTap: () {
+                              if (widget.src == '98t') {
+                                Navigator.of(context).push(CupertinoPageRoute(builder: (_) => Thread98Page(tid: it.id, title: it.title)));
+                                return;
+                              }
+                              Navigator.of(context).push(CupertinoPageRoute(
+                                builder: (_) => DetailPage(
+                                  source: src ?? SourceDef(key: widget.src, name: widget.src, group: '其他', desc: '', layout: 'poster', ratio: 'video', actions: const [], tabs: const [TabDef('new', '最新')]),
+                                  item: it,
+                                ),
+                              ));
+                            },
+                          );
+                        },
+                      ),
+          ),
         ],
       ),
-      body: _loading && _items.isEmpty
-          ? const Center(child: CupertinoActivityIndicator())
-          : _items.isEmpty
-              ? const Center(child: Text('没有找到该作者的作品', style: TextStyle(color: AppColors.text3, fontSize: 12)))
-              : GridView.builder(
-                  controller: _scroll,
-                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 28),
-                  itemCount: _items.length + (_loadingMore ? 1 : 0),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, mainAxisSpacing: 14, crossAxisSpacing: 12, childAspectRatio: (16 / 9) / 1.68),
-                  itemBuilder: (_, i) {
-                    if (i >= _items.length) return const Center(child: CupertinoActivityIndicator(radius: 12));
-                    final it = _items[i];
-                    return MediaCard(
-                      item: it,
-                      src: it.src.isNotEmpty ? it.src : widget.src,
-                      videoRatio: true,
-                      onTap: () {
-                        if (widget.src == '98t') {
-                          Navigator.of(context).push(CupertinoPageRoute(builder: (_) => Thread98Page(tid: it.id, title: it.title)));
-                          return;
-                        }
-                        Navigator.of(context).push(CupertinoPageRoute(
-                          builder: (_) => DetailPage(
-                            source: src ?? SourceDef(key: widget.src, name: widget.src, group: '其他', desc: '', layout: 'poster', ratio: 'video', actions: const [], tabs: const [TabDef('new', '最新')]),
-                            item: it,
-                          ),
-                        ));
-                      },
-                    );
-                  },
-                ),
     );
   }
 }
@@ -337,7 +451,7 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
             sliver: SliverGrid(
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3, mainAxisSpacing: 6, crossAxisSpacing: 6, childAspectRatio: 3 / 4),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, mainAxisSpacing: 10, crossAxisSpacing: 10, childAspectRatio: 3 / 4),
               delegate: SliverChildBuilderDelegate(
                 (_, i) => InkWell(
                   onTap: () => _open(i),
@@ -354,7 +468,7 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
                     ),
                   ),
                 ),
-                childCount: widget.count > 300 ? 300 : widget.count,
+                childCount: widget.count,
               ),
             ),
           ),

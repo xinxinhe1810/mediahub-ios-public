@@ -8,6 +8,7 @@ import '../models/models.dart';
 import '../theme/tokens.dart';
 import '../widgets/media_card.dart';
 import '../widgets/privacy_eye.dart';
+import '../widgets/route_image.dart';
 import 'board98_page.dart';
 import 'detail_page.dart';
 
@@ -409,25 +410,94 @@ class _AggListPageState extends State<AggListPage> {
                           : RefreshIndicator(
                               color: AppColors.brand,
                               onRefresh: () => _load(reset: true),
-                              child: GridView.builder(
-                                controller: _scroll,
-                                physics: const AlwaysScrollableScrollPhysics(),
-                                padding: const EdgeInsets.fromLTRB(14, 12, 14, 32),
-                                itemCount: shown.length + (_loadingMore ? 1 : 0),
-                                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: 2,
-                                  mainAxisSpacing: 14,
-                                  crossAxisSpacing: 12,
-                                  childAspectRatio: isImage ? (3 / 4) / 1.42 : (16 / 9) / 1.68,
-                                ),
-                                itemBuilder: (_, i) {
-                                  if (i >= shown.length) {
-                                    return const Center(child: CupertinoActivityIndicator(radius: 12));
-                                  }
-                                  final it = shown[i];
-                                  return MediaCard(item: it, src: it.src, videoRatio: !isImage, onTap: () => _open(it));
-                                },
-                              ),
+                              child: widget.kind == 'posts'
+                                  ? ListView.separated(
+                                      controller: _scroll,
+                                      physics: const AlwaysScrollableScrollPhysics(),
+                                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+                                      itemCount: shown.length + (_loadingMore ? 1 : 0),
+                                      separatorBuilder: (_, __) => const Divider(height: 1, color: AppColors.border),
+                                      itemBuilder: (_, i) {
+                                        if (i >= shown.length) {
+                                          return const Padding(
+                                            padding: EdgeInsets.symmetric(vertical: 16),
+                                            child: Center(child: CupertinoActivityIndicator(radius: 12)),
+                                          );
+                                        }
+                                        final it = shown[i];
+                                        final metaParts = <String>[
+                                          if (it.author.isNotEmpty) it.author,
+                                          if (it.sub.isNotEmpty && it.sub != it.author) it.sub,
+                                          if (it.date.isNotEmpty) it.date,
+                                        ];
+                                        final cover = it.cover.isNotEmpty ? MediaHubApi.imageUrl(MediaHubApi.thumbUrl(it.cover, w: 400)) : '';
+                                        return InkWell(
+                                          onTap: () => _open(it),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(vertical: 15),
+                                            child: Row(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                Expanded(
+                                                  child: Column(
+                                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                                    children: [
+                                                      Text(
+                                                        it.title,
+                                                        maxLines: 2,
+                                                        overflow: TextOverflow.ellipsis,
+                                                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, height: 1.48),
+                                                      ),
+                                                      if (metaParts.isNotEmpty) ...[
+                                                        const SizedBox(height: 8),
+                                                        Text(
+                                                          metaParts.join(' · '),
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow.ellipsis,
+                                                          style: const TextStyle(fontSize: 11, color: AppColors.text2),
+                                                        ),
+                                                      ],
+                                                    ],
+                                                  ),
+                                                ),
+                                                if (cover.isNotEmpty) ...[
+                                                  const SizedBox(width: 14),
+                                                  SizedBox(
+                                                    width: 90,
+                                                    height: 120,
+                                                    child: ClipRRect(
+                                                      borderRadius: BorderRadius.circular(12),
+                                                      child: PrivacyBlur(
+                                                        child: RouteImage(src: it.src, url: cover, cacheWidth: 320, fit: BoxFit.cover),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    )
+                                  : GridView.builder(
+                                      controller: _scroll,
+                                      physics: const AlwaysScrollableScrollPhysics(),
+                                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 32),
+                                      itemCount: shown.length + (_loadingMore ? 1 : 0),
+                                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: isImage ? 3 : 2,
+                                        mainAxisSpacing: isImage ? 10 : 14,
+                                        crossAxisSpacing: isImage ? 8 : 12,
+                                        childAspectRatio: isImage ? (3 / 4) / 1.42 : (16 / 9) / 1.68,
+                                      ),
+                                      itemBuilder: (_, i) {
+                                        if (i >= shown.length) {
+                                          return const Center(child: CupertinoActivityIndicator(radius: 12));
+                                        }
+                                        final it = shown[i];
+                                        return MediaCard(item: it, src: it.src, videoRatio: !isImage, onTap: () => _open(it));
+                                      },
+                                    ),
                             ),
             ),
           ],

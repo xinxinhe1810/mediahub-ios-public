@@ -12,6 +12,7 @@ import '../models/models.dart';
 import '../services/playback_resume.dart';
 import '../state/privacy.dart';
 import '../theme/tokens.dart';
+import '../widgets/confirm_unlike.dart';
 import '../widgets/media_card.dart';
 import '../widgets/route_image.dart';
 import '../navigation/transitions.dart';
@@ -33,6 +34,7 @@ class DetailPage extends StatefulWidget {
 
 class _DetailPageState extends State<DetailPage> {
   bool _epOpen = false;
+  int _imgWindow = 24; // 长帖按批展开防 shrinkWrap 一次性解码百图 OOM，绝不用 +N 遮挡
   MediaDetail? _detail;
   List<MediaItem> _related = const [];
   bool _loading = true;
@@ -145,8 +147,10 @@ class _DetailPageState extends State<DetailPage> {
         _error = d.title.isEmpty && d.imgs.isEmpty && d.eps.isEmpty;
       });
       if (_error) return;
-      // 提前取一次 m3u8，模拟 Yui 的预热思路；不阻塞页面
-      MediaHubApi.instance.prefetchPlaylist(widget.source.key, _vid);
+      // v4.2: 仅可播放内容预热 m3u8，不对图集/图文/帖子发无效播放请求
+      if (d.playable) {
+        MediaHubApi.instance.prefetchPlaylist(widget.source.key, _vid);
+      }
       MediaHubApi.instance.tasteState(widget.source.key, _vid).then((v) {
         if (mounted) setState(() => _verdict = v);
       });
@@ -180,15 +184,15 @@ class _DetailPageState extends State<DetailPage> {
   Future<void> _play({int ep = 1}) async {
     final d = _detail;
     if (d == null) return;
-    _inlineEp = ep;
+    final sameEp = _inlineEp == ep;
     if (!d.playable) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('这条内容暂不可播放'), behavior: SnackBarBehavior.floating),
       );
       return;
     }
-    // 同一集：原地暂停/继续，不重新初始化
-    if (_inlineCtrl != null && _inlineEp == ep && _inlineReady) {
+    // 同一集：原地暂停/继续，不重新初始化（先比较旧集号再更新，修复切集不生效）
+    if (_inlineCtrl != null && sameEp && _inlineReady) {
       if (_inlineCtrl!.value.isPlaying) {
         await _inlineCtrl!.pause();
       } else {
@@ -196,6 +200,7 @@ class _DetailPageState extends State<DetailPage> {
       }
       return;
     }
+    _inlineEp = ep;
     final seq = ++_inlineSeq;
     final old = _inlineCtrl;
     _inlineCtrl = null;
@@ -340,6 +345,8 @@ class _DetailPageState extends State<DetailPage> {
         route: _inlineRoute,
         initialPosition: startPos,
         initialEp: _inlineEp > 0 ? _inlineEp : 1,
+        episodes: d.eps,
+        doneEps: _doneEps,
         controller: c != null && c.value.isInitialized ? c : null,
       )));
     if (!mounted) return;
@@ -750,9 +757,10 @@ class _DetailPageState extends State<DetailPage> {
                                         if (_lineIdx == i) return;
                                         setState(() => _lineIdx = i);
                                         if (_inlineEp > 0) {
+                                          final keepEp = _inlineEp;
                                           await _disposeInline();
                                           if (mounted) setState(() { _inlineEp = 0; _inlineReady = false; _inlineLoading = false; _cueText = null; });
-                                          _play(ep: 1);
+                                          _play(ep: keepEp);
                                         }
                                       },
                                       borderRadius: BorderRadius.circular(8),
@@ -891,56 +899,87 @@ class _DetailPageState extends State<DetailPage> {
                             if (d.imgs.isNotEmpty) ...[
                               Row(
                                 children: [
-                                  const Text('图片', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                                  Text(d.playable ? '剧照' : '图片', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
                                   const Spacer(),
                                   Text('${d.imgs.length} 张', style: const TextStyle(fontSize: 10, color: AppColors.text3)),
                                 ],
                               ),
                               const SizedBox(height: 9),
+                              // v4.2: 视频详情剧照两列 16:9 纵向展开；合集/图文两列 3:4 完整展开，带 imgsMeta 显示右上可点击「详情 ›」tag，看图器内也支持进子详情
                               GridView.builder(
                                 shrinkWrap: true,
                                 physics: const NeverScrollableScrollPhysics(),
-                                itemCount: d.imgs.length > 9 ? 9 : d.imgs.length,
-                                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: 3,
-                                  mainAxisSpacing: 8,
-                                  crossAxisSpacing: 8,
-                                  childAspectRatio: 3 / 4,
+                                itemCount: d.imgs.length > _imgWindow ? _imgWindow : d.imgs.length,
+                                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: 2,
+                                  mainAxisSpacing: 10,
+                                  crossAxisSpacing: 10,
+                                  childAspectRatio: d.playable ? (16 / 9) : (3 / 4),
                                 ),
                                 itemBuilder: (_, i) {
                                   final u = MediaHubApi.thumbUrl(d.imgs[i], w: 400);
-                                  return InkWell(
-                                    borderRadius: BorderRadius.circular(10),
-                                    onTap: () => Navigator.of(context).push(imageViewerRoute(
-                                      ImageViewerPage(images: d.imgs, initialIndex: i, title: d.title),
-                                    )),
-                                    child: ClipRRect(
-                                      borderRadius: BorderRadius.circular(10),
-                                      child: PrivacyBlur(
-                                        child: RouteImage(
-                                          src: widget.source.key,
-                                          url: MediaHubApi.imageUrl(u),
-                                          cacheWidth: 360,
-                                          fit: BoxFit.cover,
+                                  final meta = _imgMetaAt(d, i);
+                                  return Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      InkWell(
+                                        borderRadius: BorderRadius.circular(12),
+                                        onTap: () => Navigator.of(context).push(imageViewerRoute(
+                                          ImageViewerPage(
+                                            images: d.imgs,
+                                            initialIndex: i,
+                                            title: d.title,
+                                            hasChildAt: (idx) => _imgMetaAt(d, idx) != null,
+                                            onOpenChild: (idx) => _openChildFromMeta(d, idx),
+                                          ),
+                                        )),
+                                        child: ClipRRect(
+                                          borderRadius: BorderRadius.circular(12),
+                                          child: PrivacyBlur(
+                                            child: RouteImage(
+                                              src: widget.source.key,
+                                              url: MediaHubApi.imageUrl(u),
+                                              cacheWidth: 400,
+                                              fit: BoxFit.cover,
+                                            ),
+                                          ),
                                         ),
                                       ),
-                                    ),
+                                      if (meta != null)
+                                        Positioned(
+                                          top: 0,
+                                          right: 0,
+                                          child: GestureDetector(
+                                            behavior: HitTestBehavior.opaque,
+                                            onTap: () => _openChildFromMeta(d, i),
+                                            child: Container(
+                                              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                                              alignment: Alignment.topRight,
+                                              padding: const EdgeInsets.all(6),
+                                              child: Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                                decoration: BoxDecoration(
+                                                  color: const Color(0xAA0E111A),
+                                                  borderRadius: BorderRadius.circular(999),
+                                                  border: Border.all(color: const Color(0x2EFFFFFF)),
+                                                ),
+                                                child: const Text('详情 ›', style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600)),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
                                   );
                                 },
                               ),
-                              if (d.imgs.length > 9)
+                              if (d.imgs.length > _imgWindow)
                                 Padding(
-                                  padding: const EdgeInsets.only(top: 9),
-                                  child: OutlinedButton(
-                                    onPressed: () => Navigator.of(context).push(CupertinoPageRoute(
-                                      builder: (_) => ImageGridPage(images: d.imgs, title: d.title),
-                                    )),
-                                    style: OutlinedButton.styleFrom(
-                                      foregroundColor: AppColors.brand,
-                                      side: const BorderSide(color: AppColors.brand100),
-                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                                  padding: const EdgeInsets.only(top: 10),
+                                  child: Center(
+                                    child: OutlinedButton(
+                                      onPressed: () => setState(() => _imgWindow += 24),
+                                      child: Text('继续展开更多图片（已展示 $_imgWindow / ${d.imgs.length} 张）'),
                                     ),
-                                    child: Text('查看全部 ${d.imgs.length} 张', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
                                   ),
                                 ),
                               const SizedBox(height: 18),
@@ -1154,27 +1193,59 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  Map<String, String>? _imgMetaAt(MediaDetail d, int i) {
+    if (i < 0 || i >= d.imgsMeta.length) return null;
+    final m = d.imgsMeta[i];
+    if ((m['vid'] ?? '').isNotEmpty || (m['link'] ?? '').isNotEmpty) return m;
+    return null;
+  }
+
+  void _openChildFromMeta(MediaDetail d, int i) {
+    final m = _imgMetaAt(d, i);
+    if (m == null) return;
+    final vid = (m['vid'] ?? '').trim();
+    if (vid.isEmpty) return;
+    final targetSrcKey = widget.source.key == 'caoliu' ? 'caoliu' : 'mds';
+    final targetSrc = findSource(targetSrcKey) ?? widget.source;
+    final childItem = MediaItem(
+      id: vid,
+      title: (m['title'] ?? '').isNotEmpty ? m['title']! : d.title,
+      cover: i < d.imgs.length ? d.imgs[i] : d.cover,
+      src: targetSrcKey,
+      type: 'image',
+    );
+    Navigator.of(context).push(CupertinoPageRoute(builder: (_) => DetailPage(source: targetSrc, item: childItem)));
+  }
+
   Future<void> _setTaste(String verdict) async {
     final d = _detail;
     if (d == null || _tasteBusy) return;
-    setState(() => _tasteBusy = true);
     final nv = _verdict == verdict ? '' : verdict;
     final prev = _verdict;
-    setState(() => _verdict = nv.isEmpty ? null : nv);
+    final leavingLike = prev == 'like' && nv != 'like';
+    if (leavingLike) {
+      final ok = await confirmUnlike(context, title: d.title);
+      if (!ok || !mounted) return;
+    }
+    setState(() {
+      _tasteBusy = true;
+      _verdict = nv.isEmpty ? null : nv;
+    });
     try {
       final r = await MediaHubApi.instance.tasteSet(
         src: widget.source.key,
         vid: _vid,
         verdict: nv,
+        confirmed: leavingLike,
         title: d.title,
         cover: d.cover,
-        kind: 'video',
+        kind: d.imgs.isNotEmpty && !d.playable ? 'image' : 'video',
         url: '',
       );
       if (!mounted) return;
       setState(() => _verdict = r);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(nv == 'like' ? '已加入我的喜欢' : nv == 'ban' ? '已标记不喜欢，明天清理' : '已取消'),
+        content: Text(nv == 'like' ? '已加入我的喜欢（保存至 NAS）' : nv == 'ban' ? '已标记不喜欢' : '已取消喜欢（NAS 文件已保留）'),
         behavior: SnackBarBehavior.floating,
         duration: const Duration(milliseconds: 1200),
       ));

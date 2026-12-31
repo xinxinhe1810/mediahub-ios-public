@@ -4,6 +4,8 @@ import 'package:http/http.dart' as http;
 
 import '../models/local_dir.dart';
 import '../models/models.dart';
+import '../services/client_resolver.dart';
+import '../services/route_ranker.dart';
 
 class MediaHubApi {
   MediaHubApi._();
@@ -520,22 +522,72 @@ class PlayInfo {
 
 extension MediaHubPlayInfoApi on MediaHubApi {
   static final Map<String, ({PlayInfo info, int exp})> _cache = {};
+  static final Map<String, Future<PlayInfo>> _inFlight = {};
   static const int _ttlMs = 8 * 60 * 1000;
   static const int _maxEntries = 64;
 
-  static void clearCache() => _cache.clear();
+  static void clearCache() {
+    _cache.clear();
+    _inFlight.clear();
+  }
 
-  /// 播放地址解析：非解密源直连 CDN + 携带必要请求头；解密源返回 NAS 代理地址。
-  /// 客户端 LRU 缓存 (src,id,ep,epid,forceProxy,forceDirect) → PlayInfo，TTL 8min。
-  Future<PlayInfo> playInfo(String src, String id, {int ep = 1, String? epid, bool forceProxy = false, bool forceDirect = false}) async {
+  /// 播放地址解析（v4.2）：
+  /// 1. 同键并发去重（in-flight dedup），预热/详情/播放器不重复发请求；
+  /// 2. 非代理且非本地源优先尝试客户端声明式直连解析（减轻 NAS 负载），失败无感回退 NAS；
+  /// 3. 缓存有效期跟随服务端 expires_at（留 15s 余量）或规则 ttlSec。
+  Future<PlayInfo> playInfo(String src, String id, {int ep = 1, String? epid, bool forceProxy = false, bool forceDirect = false}) {
     final key = '$src|$id|$ep|${epid ?? ''}|${forceProxy ? 1 : 0}|${forceDirect ? 1 : 0}';
     final now = DateTime.now().millisecondsSinceEpoch;
     final hit = _cache[key];
     if (hit != null && now < hit.exp) {
       _cache.remove(key);
       _cache[key] = hit; // LRU 触达
-      return hit.info;
+      return Future.value(hit.info);
     }
+    final pending = _inFlight[key];
+    if (pending != null) return pending;
+
+    final fut = _resolvePlayInfo(key, src, id, ep: ep, epid: epid, forceProxy: forceProxy, forceDirect: forceDirect);
+    _inFlight[key] = fut;
+    fut.whenComplete(() {
+      if (identical(_inFlight[key], fut)) _inFlight.remove(key);
+    });
+    return fut;
+  }
+
+  Future<PlayInfo> _resolvePlayInfo(
+    String key,
+    String src,
+    String id, {
+    required int ep,
+    String? epid,
+    required bool forceProxy,
+    required bool forceDirect,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final ranked = RouteRanker.instance.rank(
+      src: src,
+      baseUrl: MediaHubApi.baseUrl,
+      manualPreferred: forceProxy ? MediaLoadPath.proxy : (forceDirect ? MediaLoadPath.direct : null),
+    );
+    // 1. 按当前网络（LAN vs Tailscale/IPv6 WAN）动态排序：端侧排在前面时先客户端直连解析
+    if (!forceProxy && ranked.contains(MediaLoadPath.client) && ranked.indexOf(MediaLoadPath.client) <= ranked.indexOf(MediaLoadPath.direct)) {
+      await ClientResolver.instance.ensureLoaded(() async {
+        final r = await MediaHubApi.instance._getJson('/v4/client-rules', timeout: const Duration(seconds: 6));
+        return r is Map ? r.cast<String, dynamic>() : null;
+      });
+      final t0 = DateTime.now().millisecondsSinceEpoch;
+      final direct = await ClientResolver.instance.tryResolvePlay(src, id, ep: ep);
+      final cost = DateTime.now().millisecondsSinceEpoch - t0;
+      if (direct != null) {
+        RouteRanker.instance.noteOutcome(src, MediaLoadPath.client, ok: true, ms: cost);
+        final info = PlayInfo(direct.url, direct.headers, 'client');
+        _put(key, info, now, ttlMs: direct.ttlMs);
+        return info;
+      }
+      RouteRanker.instance.noteOutcome(src, MediaLoadPath.client, ok: false, ms: cost);
+    }
+    // 2. 回退 NAS 后端解析
     try {
       final q = {
         'src': src,
@@ -555,8 +607,10 @@ extension MediaHubPlayInfoApi on MediaHubApi {
         if (d['headers'] is Map) {
           (d['headers'] as Map).forEach((k, v) => hd['$k'] = '$v');
         }
+        final expAt = int.tryParse('${d['expires_at'] ?? d['expiresAt'] ?? ''}');
+        final dynamicTtl = (expAt != null && expAt > now + 15000) ? (expAt - now - 15000) : _ttlMs;
         final info = PlayInfo(u, hd, '${d['route'] ?? 'proxy'}');
-        _put(key, info, now);
+        _put(key, info, now, ttlMs: dynamicTtl);
         return info;
       }
     } catch (_) {}
@@ -618,6 +672,7 @@ extension MediaHubManageApi on MediaHubApi {
     String cover = '',
     String kind = '',
     String url = '',
+    bool confirmed = false,
   }) async {
     final d = await postJson('/api/taste/set', {
       'src': src,
@@ -627,6 +682,7 @@ extension MediaHubManageApi on MediaHubApi {
       'cover': cover,
       'kind': kind,
       'url': url,
+      'confirmed': confirmed,
     });
     if (d is Map && d['v'] != null && '${d['v']}'.isNotEmpty) return '${d['v']}';
     return null;

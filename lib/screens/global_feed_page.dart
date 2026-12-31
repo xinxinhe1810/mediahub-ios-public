@@ -12,10 +12,12 @@ import '../models/models.dart';
 import '../services/playback_resume.dart';
 import '../state/privacy.dart';
 import '../theme/tokens.dart';
+import '../widgets/confirm_unlike.dart';
 import '../widgets/media_card.dart';
 import '../widgets/route_image.dart';
 import '../widgets/privacy_eye.dart';
 import 'detail_page.dart';
+import 'player_page.dart';
 
 /// 全站推荐流（对齐 Web /feed）：纵向 PageView、分页、按源/主题混排。
 class GlobalFeedPage extends StatefulWidget {
@@ -202,48 +204,56 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
   Future<({MhVideoController ctrl, bool proxy})> _initPlayback(
     MediaItem it, _Prepared p, {required bool initialProxy, required bool manualDirect}) async {
     final direct = MhVideoController.networkUrl(Uri.parse(p.info.url), httpHeaders: p.info.headers);
-    if (initialProxy) {
+    if (initialProxy || manualDirect) {
       await direct.initialize();
-      return (ctrl: direct, proxy: true);
+      return (ctrl: direct, proxy: initialProxy);
     }
-    Future<({MhVideoController ctrl, bool proxy})>? hedge;
+    // v4.2 真正竞速（first-ready wins）：2.5s 后拉起代理候选，先就绪者胜出，立即释放败者避免双音轨
+    final winner = Completer<({MhVideoController ctrl, bool proxy})>();
+    var failures = 0;
+    var expected = 1;
+    Object? lastErr;
     Timer? timer;
-    var finished = false;
-    if (!manualDirect) {
-      // happy eyeballs：2.5s 内直连还没 ready，就并行起一条代理线路
-      timer = Timer(const Duration(milliseconds: 2500), () {
-        if (finished || !mounted) return;
-        hedge = () async {
-          final pinfo = await MediaHubApi.instance.playInfo(it.src, p.vid, ep: p.epNo, forceProxy: true);
-          final c = MhVideoController.networkUrl(Uri.parse(pinfo.url), httpHeaders: pinfo.headers);
-          await c.initialize();
-          return (ctrl: c, proxy: true);
-        }();
-      });
-    }
-    try {
-      await direct.initialize();
-      finished = true;
-      timer?.cancel();
-      final h = hedge;
-      if (h != null) {
-        unawaited(h.then((r) => r.ctrl.dispose()).catchError((_) {}));
+
+    void finish(({MhVideoController ctrl, bool proxy}) res) {
+      if (!winner.isCompleted) {
+        timer?.cancel();
+        winner.complete(res);
+      } else {
+        unawaited(res.ctrl.dispose().catchError((_) {}));
       }
-      return (ctrl: direct, proxy: false);
-    } catch (e) {
-      finished = true;
-      timer?.cancel();
-      final h = hedge;
-      if (h != null) {
+    }
+
+    void fail(Object err, MhVideoController? ctrl) {
+      lastErr = err;
+      if (ctrl != null) unawaited(ctrl.dispose().catchError((_) {}));
+      failures += 1;
+      if (failures >= expected && !winner.isCompleted) {
+        timer?.cancel();
+        winner.completeError(lastErr!);
+      }
+    }
+
+    unawaited(direct.initialize().then((_) => finish((ctrl: direct, proxy: false))).catchError((e) => fail(e, direct)));
+
+    timer = Timer(const Duration(milliseconds: 2500), () {
+      if (winner.isCompleted || !mounted) return;
+      expected += 1;
+      unawaited(() async {
+        MhVideoController? c;
         try {
-          final r = await h;
-          try { await direct.dispose(); } catch (_) {}
-          return r;
-        } catch (_) {}
-      }
-      try { await direct.dispose(); } catch (_) {}
-      rethrow;
-    }
+          final pinfo = await MediaHubApi.instance.playInfo(it.src, p.vid, ep: p.epNo, forceProxy: true);
+          if (winner.isCompleted) return;
+          c = MhVideoController.networkUrl(Uri.parse(pinfo.url), httpHeaders: pinfo.headers);
+          await c.initialize();
+          finish((ctrl: c, proxy: true));
+        } catch (e) {
+          fail(e, c);
+        }
+      }());
+    });
+
+    return winner.future;
   }
 
   Future<void> _ensure(int i, {bool play = false}) async {
@@ -436,10 +446,15 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
     if (c != null) await c.setMuted(next);
   }
 
-  Future<void> _toggleLike(int i) async {
+  Future<void> _toggleLike(int i, {bool onlyAdd = false}) async {
     if (i < 0 || i >= _items.length) return;
     final it = _items[i];
     final was = _liked.contains(i);
+    if (was && onlyAdd) return;
+    if (was) {
+      final ok = await confirmUnlike(context, title: it.title);
+      if (!ok || !mounted) return;
+    }
     setState(() {
       if (was) { _liked.remove(i); } else { _liked.add(i); }
     });
@@ -448,6 +463,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
         src: it.src,
         vid: it.id,
         verdict: was ? '' : 'like',
+        confirmed: was,
         title: it.title,
         cover: it.cover,
       );
@@ -464,6 +480,32 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
     if (c != null && p != null && c.value.isInitialized && c.value.position.inSeconds > 0) {
       PlaybackResume.save(p.it.src, p.it.id, c.value.position, force: true);
     }
+  }
+
+  Future<void> _openFullscreen(int i) async {
+    if (i < 0 || i >= _items.length) return;
+    final it = _items[i];
+    final c = _controllers[i];
+    final p = _prepared[i] ?? _preparedProxy[i];
+    final url = p?.info.url ?? MediaHubApi.playUrl(it.src, it.id);
+    final pos = (c != null && c.value.isInitialized) ? c.value.position : Duration.zero;
+    await Navigator.of(context).push(
+      CupertinoPageRoute(
+        builder: (_) => PlayerPage(
+          url: url,
+          title: it.title,
+          sourceName: sourceLabel(it.src),
+          src: it.src,
+          id: it.id,
+          headers: p?.info.headers ?? const {},
+          route: (_controllerProxy[i] ?? false) ? 'proxy' : 'direct',
+          initialPosition: pos,
+          initialEp: p?.epNo ?? 1,
+          controller: (c != null && c.value.isInitialized) ? c : null,
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
   }
 
   void _pauseAllExcept(int keep) {
@@ -592,8 +634,10 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
                     _ensure(i, play: true);
                   }
                 },
-                onDoubleTap: () => _toggleLike(i),
+                onDoubleTap: () => _toggleLike(i, onlyAdd: true),
+                onToggleLike: () => _toggleLike(i),
                 onDetail: () => _openDetail(_items[i]),
+                onFullscreen: () => _openFullscreen(i),
                 onRetry: () => _ensure(i, play: true),
                 onSwitchRoute: () => _switchRoute(i),
                 muted: _muted,
@@ -664,7 +708,9 @@ class _FeedSlide extends StatelessWidget {
   final String? notice;
   final VoidCallback onTap;
   final VoidCallback onDoubleTap;
+  final VoidCallback onToggleLike;
   final VoidCallback onDetail;
+  final VoidCallback onFullscreen;
   final VoidCallback onRetry;
   final VoidCallback onSwitchRoute;
   final bool muted;
@@ -681,7 +727,9 @@ class _FeedSlide extends StatelessWidget {
     this.notice,
     required this.onTap,
     required this.onDoubleTap,
+    required this.onToggleLike,
     required this.onDetail,
+    required this.onFullscreen,
     required this.onRetry,
     required this.onSwitchRoute,
     this.muted = true,
@@ -699,6 +747,10 @@ class _FeedSlide extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       onDoubleTap: onDoubleTap,
+      onHorizontalDragEnd: (d) {
+        // v4.2: 推荐流右滑进入详情
+        if ((d.primaryVelocity ?? 0) > 260) onDetail();
+      },
       child: _visual(context, img, c, ready, playing, srcName, privacy),
     );
   }
@@ -804,7 +856,7 @@ class _FeedSlide extends StatelessWidget {
               children: [
                 _sideAction(muted ? Icons.volume_off_rounded : Icons.volume_up_rounded, muted ? '静音' : '有声', Colors.white, onTap: onToggleMute),
                 const SizedBox(height: 16),
-                _sideAction(Icons.favorite_rounded, liked ? '已喜欢' : '喜欢', liked ? AppColors.accent : Colors.white, onTap: onDoubleTap),
+                _sideAction(Icons.favorite_rounded, liked ? '已喜欢' : '喜欢', liked ? AppColors.accent : Colors.white, onTap: onToggleLike),
                 const SizedBox(height: 16),
                 _sideAction(Icons.swap_horiz_rounded, '线路', Colors.white, onTap: onSwitchRoute),
                 const SizedBox(height: 16),
@@ -831,10 +883,20 @@ class _FeedSlide extends StatelessWidget {
                     ? PrivacyBlur(sigma: 8, child: Text(item.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700, height: 1.35)))
                     : Text(item.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700, height: 1.35)),
                 const SizedBox(height: 8),
-                Text('上滑下一条 · 轻点暂停/继续 · 双击喜欢', style: const TextStyle(color: Colors.white38, fontSize: 10)),
+                Text('上滑下一条 · 右滑进详情 · 轻点暂停 · 双击喜欢', style: const TextStyle(color: Colors.white38, fontSize: 10)),
               ],
             ),
           ),
+          if (!privacy && ready)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: MediaQuery.of(context).padding.bottom,
+              child: _FeedBottomControls(
+                controller: c!,
+                onFullscreen: onFullscreen,
+              ),
+            ),
         ],
     );
   }
@@ -859,6 +921,153 @@ class _FeedSlide extends StatelessWidget {
   }
 }
 
+
+class _FeedBottomControls extends StatefulWidget {
+  final MhVideoController controller;
+  final VoidCallback onFullscreen;
+  const _FeedBottomControls({required this.controller, required this.onFullscreen});
+
+  @override
+  State<_FeedBottomControls> createState() => _FeedBottomControlsState();
+}
+
+class _FeedBottomControlsState extends State<_FeedBottomControls> {
+  bool _expanded = false;
+  double? _dragRatio;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onTick);
+  }
+
+  @override
+  void didUpdateWidget(covariant _FeedBottomControls oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onTick);
+      widget.controller.addListener(_onTick);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onTick);
+    super.dispose();
+  }
+
+  void _onTick() {
+    if (mounted && _dragRatio == null) setState(() {});
+  }
+
+  String _fmt(Duration d) {
+    final s = d.inSeconds;
+    final m = (s ~/ 60).toString().padLeft(2, '0');
+    final r = (s % 60).toString().padLeft(2, '0');
+    return '$m:$r';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final val = widget.controller.value;
+    final durMs = val.duration.inMilliseconds;
+    final ratio = _dragRatio ?? (durMs > 0 ? (val.position.inMilliseconds / durMs).clamp(0.0, 1.0) : 0.0);
+
+    if (!_expanded) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => setState(() => _expanded = true),
+        onHorizontalDragUpdate: (d) {
+          final box = context.findRenderObject() as RenderBox?;
+          if (box == null || durMs <= 0) return;
+          final local = box.globalToLocal(d.globalPosition);
+          setState(() => _dragRatio = (local.dx / box.size.width).clamp(0.0, 1.0));
+        },
+        onHorizontalDragEnd: (_) {
+          if (_dragRatio != null && durMs > 0) {
+            widget.controller.seekTo(Duration(milliseconds: (_dragRatio! * durMs).round()));
+          }
+          setState(() => _dragRatio = null);
+        },
+        child: Container(
+          height: 28,
+          alignment: Alignment.bottomCenter,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              value: ratio,
+              minHeight: 3,
+              backgroundColor: Colors.white24,
+              valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFFA0C9FF)),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+      decoration: const BoxDecoration(
+        color: Color(0xCC0C0F18),
+        border: Border(top: BorderSide(color: Color(0x22FFFFFF))),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              GestureDetector(
+                onTap: () => val.isPlaying ? widget.controller.pause() : widget.controller.play(),
+                child: Icon(val.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded, color: Colors.white, size: 22),
+              ),
+              const SizedBox(width: 8),
+              Text('${_fmt(val.position)} / ${_fmt(val.duration)}', style: const TextStyle(color: Colors.white70, fontSize: 11)),
+              const Spacer(),
+              GestureDetector(
+                onTap: widget.onFullscreen,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(color: const Color(0x33A0C9FF), borderRadius: BorderRadius.circular(999)),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.fullscreen_rounded, color: Colors.white, size: 15),
+                      SizedBox(width: 4),
+                      Text('全屏', style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600)),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: () => setState(() => _expanded = false),
+                child: const Icon(Icons.close_rounded, color: Colors.white60, size: 18),
+              ),
+            ],
+          ),
+          SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 3,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+              activeTrackColor: const Color(0xFFA0C9FF),
+              inactiveTrackColor: Colors.white24,
+              thumbColor: Colors.white,
+            ),
+            child: Slider(
+              value: ratio,
+              onChanged: (v) => setState(() => _dragRatio = v),
+              onChangeEnd: (v) {
+                if (durMs > 0) widget.controller.seekTo(Duration(milliseconds: (v * durMs).round()));
+                setState(() => _dragRatio = null);
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 class _Prepared {
   final MediaItem it;

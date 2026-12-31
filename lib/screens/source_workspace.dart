@@ -6,6 +6,7 @@ import '../models/local_dir.dart';
 import '../models/models.dart';
 import '../state/ui_memory.dart';
 import '../theme/tokens.dart';
+import '../widgets/glass_surface.dart';
 import '../widgets/media_card.dart';
 import '../widgets/route_image.dart';
 import '../widgets/privacy_eye.dart';
@@ -185,56 +186,77 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
       padding: const EdgeInsets.fromLTRB(12, 6, 10, 0),
       child: Row(
         children: [
-          InkWell(
-            borderRadius: BorderRadius.circular(14),
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
             onTap: widget.onOpenSwitcher,
-            child: Container(
+            child: GlassContainer(
+              borderRadius: BorderRadius.circular(14),
               padding: const EdgeInsets.fromLTRB(8, 6, 10, 6),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: .86),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: const Color(0x14000000)),
-                boxShadow: const [BoxShadow(color: Color(0x12081A16), blurRadius: 10, offset: Offset(0, 3))],
-              ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Container(
-                    width: 28,
-                    height: 28,
+                    width: 26,
+                    height: 26,
                     alignment: Alignment.center,
-                    decoration: BoxDecoration(color: AppColors.brand, borderRadius: BorderRadius.circular(9)),
+                    decoration: BoxDecoration(color: AppColors.brand600, borderRadius: BorderRadius.circular(8)),
                     child: Text(
                       s.name.substring(0, s.name.length.clamp(1, 2)),
                       style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800),
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 7),
                   ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 150),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(s.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, height: 1.15)),
-                        Text('点这里切换来源', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 9, color: AppColors.text3, height: 1.2)),
-                      ],
-                    ),
+                    constraints: const BoxConstraints(maxWidth: 108),
+                    child: Text(s.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
                   ),
-                  const SizedBox(width: 5),
-                  const Icon(Icons.keyboard_arrow_down_rounded, size: 17, color: AppColors.text3),
+                  const SizedBox(width: 3),
+                  const Icon(Icons.keyboard_arrow_down_rounded, size: 17, color: AppColors.text2),
                 ],
               ),
             ),
           ),
+          if (s.ratio == 'video') ...[
+            const SizedBox(width: 8),
+            GlassContainer(
+              borderRadius: BorderRadius.circular(999),
+              padding: const EdgeInsets.all(2),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  GestureDetector(
+                    onTap: () {
+                      if (_items.isEmpty) return;
+                      Navigator.of(context).push(CupertinoPageRoute(
+                        builder: (_) => DyFeedPage(source: s, items: _items, initialIndex: 0),
+                      ));
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      child: const Text('推荐', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.text2)),
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(color: AppColors.brand100, borderRadius: BorderRadius.circular(999)),
+                    child: const Text('列表', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.accent)),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const Spacer(),
-          _roundButton(Icons.tag_rounded, () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => TagsPage(src: widget.source.key, title: widget.source.name)))),
-          const SizedBox(width: 6),
-          _roundButton(Icons.search_rounded, () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const SearchPage()))),
-          const SizedBox(width: 6),
+          GlassCircleButton(
+            icon: Icons.tag_rounded,
+            tooltip: '标签',
+            onTap: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => TagsPage(src: widget.source.key, title: widget.source.name))),
+          ),
+          GlassCircleButton(
+            icon: Icons.search_rounded,
+            tooltip: '搜索',
+            onTap: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const SearchPage())),
+          ),
           const PrivacyEyeButton(),
-          const SizedBox(width: 6),
-          
         ],
       ),
     );
@@ -405,7 +427,8 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
         ),
       );
     }
-    final video = s.isVideoRatio;
+    // v4.2: 短剧类统一 3:4 竖封面，普通视频/电影列表保留 16:9
+    final video = s.isVideoRatio && s.group != '短剧类';
     return RefreshIndicator(
       color: AppColors.brand,
       onRefresh: () => _load(reset: true),

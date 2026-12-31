@@ -6,6 +6,7 @@ import '../api/mediahub_api.dart';
 import '../data/sources.dart';
 import '../models/models.dart';
 import '../theme/tokens.dart';
+import '../widgets/glass_surface.dart';
 import 'agg_list_page.dart';
 import 'author_gallery_pages.dart';
 import 'global_feed_page.dart';
@@ -127,23 +128,27 @@ class _HomeShellState extends State<HomeShell> {
           const MePage(),
         ],
       ),
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _tab,
-        onTap: (i) => setState(() => _tab = i),
-        type: BottomNavigationBarType.fixed,
-        backgroundColor: Colors.white,
-        selectedItemColor: AppColors.brand,
-        unselectedItemColor: AppColors.text2,
-        selectedFontSize: 11,
-        unselectedFontSize: 11,
-        elevation: 8,
-        items: const [
-          BottomNavigationBarItem(icon: Icon(Icons.home_outlined), label: '推荐'),
-          BottomNavigationBarItem(icon: Icon(Icons.play_circle_outline), label: '视频'),
-          BottomNavigationBarItem(icon: Icon(Icons.photo_library_outlined), label: '图文'),
-          BottomNavigationBarItem(icon: Icon(Icons.forum_outlined), label: '帖子'),
-          BottomNavigationBarItem(icon: Icon(Icons.person_outline), label: '我的'),
-        ],
+      bottomNavigationBar: GlassContainer(
+        borderRadius: BorderRadius.zero,
+        blur: 22,
+        child: BottomNavigationBar(
+          currentIndex: _tab,
+          onTap: (i) => setState(() => _tab = i),
+          type: BottomNavigationBarType.fixed,
+          backgroundColor: Colors.transparent,
+          selectedItemColor: Theme.of(context).colorScheme.primary,
+          unselectedItemColor: AppColors.text2,
+          selectedFontSize: 11,
+          unselectedFontSize: 11,
+          elevation: 0,
+          items: const [
+            BottomNavigationBarItem(icon: Icon(Icons.home_outlined), label: '推荐'),
+            BottomNavigationBarItem(icon: Icon(Icons.play_circle_outline), label: '视频'),
+            BottomNavigationBarItem(icon: Icon(Icons.photo_library_outlined), label: '图文'),
+            BottomNavigationBarItem(icon: Icon(Icons.forum_outlined), label: '帖子'),
+            BottomNavigationBarItem(icon: Icon(Icons.person_outline), label: '我的'),
+          ],
+        ),
       ),
     );
   }

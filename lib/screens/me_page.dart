@@ -6,6 +6,8 @@ import '../data/sources.dart';
 import '../models/models.dart';
 import '../theme/tokens.dart';
 import '../widgets/privacy_eye.dart';
+import 'author_gallery_pages.dart';
+import 'board98_page.dart';
 import 'detail_page.dart';
 import 'profile_page.dart';
 
@@ -72,21 +74,44 @@ class _MePageState extends State<MePage> {
         : _tab == 'download'
             ? '${_srcName(src)} · 完成 ${r['done'] ?? 0}/${r['total'] ?? '?'} 集${(r['failed'] ?? 0) != 0 ? ' · 失败 ${r['failed']}' : ''}'
             : _srcName(src);
+    final kind = '${r['kind'] ?? ''}'.trim();
     return MediaItem(
       id: id,
       title: title,
       cover: '${r['cover'] ?? ''}',
       src: src,
-      type: 'video',
+      type: kind.isNotEmpty ? kind : (src == 'gal' ? 'gallery' : (src == '98t' ? 'post' : 'video')),
+      kind: kind,
       sub: sub,
     );
   }
 
-  void _open(Map<String, dynamic> r) {
-    final urls = '${r['url'] ?? ''}';
-    if (urls.startsWith('http')) return;
+  Future<void> _open(Map<String, dynamic> r) async {
     final it = _itemOf(r);
     if (it.id.isEmpty) return;
+    if (it.src == 'gal') {
+      final gid = int.tryParse(it.id) ?? 0;
+      if (gid > 0) {
+        int cnt = int.tryParse('${r['count'] ?? 0}') ?? 0;
+        if (cnt <= 0) {
+          try {
+            final all = await MediaHubApi.instance.galList();
+            final hit = all.firstWhere((e) => '${e['id']}' == '$gid', orElse: () => const {});
+            cnt = int.tryParse('${hit['count'] ?? 0}') ?? 0;
+          } catch (_) {}
+        }
+        if (!mounted) return;
+        Navigator.of(context).push(CupertinoPageRoute(builder: (_) => GalleryDetailPage(gid: gid, name: it.title, count: cnt)));
+        return;
+      }
+    }
+    if (it.src == '98t') {
+      final tid = int.tryParse(it.id) ?? 0;
+      if (tid > 0) {
+        Navigator.of(context).push(CupertinoPageRoute(builder: (_) => Board98ThreadPage(tid: tid, title: it.title)));
+        return;
+      }
+    }
     final src = findSource(it.src) ??
         SourceDef(
           key: it.src,
@@ -189,7 +214,8 @@ class _MePageState extends State<MePage> {
                                 crossAxisCount: 2,
                                 mainAxisSpacing: 14,
                                 crossAxisSpacing: 12,
-                                childAspectRatio: (16 / 9) / 1.68,
+                                // v4.2: 我的喜欢属于非单源混排，统一 3:4 竖卡避免同行留白
+                                childAspectRatio: (3 / 4) / 1.42,
                               ),
                               itemBuilder: (_, i) {
                                 final it = _itemOf(_rows[i]);
@@ -201,13 +227,13 @@ class _MePageState extends State<MePage> {
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
                                       AspectRatio(
-                                        aspectRatio: 16 / 9,
+                                        aspectRatio: 3 / 4,
                                         child: ClipRRect(
-                                          borderRadius: BorderRadius.circular(13),
+                                          borderRadius: BorderRadius.circular(12),
                                           child: Stack(
                                             fit: StackFit.expand,
                                             children: [
-                                              Container(color: const Color(0xFFE3EBE8)),
+                                              Container(color: AppColors.surface2),
                                               if (img.isNotEmpty)
                                                 PrivacyBlur(
                                                   child: Image.network(

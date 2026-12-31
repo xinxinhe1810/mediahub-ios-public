@@ -182,15 +182,16 @@ class _TagItemsPageState extends State<TagItemsPage> {
               : GridView.builder(
                   padding: const EdgeInsets.fromLTRB(14, 10, 14, 28),
                   itemCount: _items.length,
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: 2,
                     mainAxisSpacing: 14,
                     crossAxisSpacing: 12,
-                    childAspectRatio: _items.first.kind == 'image' ? 3 / 4 / 1.42 : (16 / 9) / 1.68,
+                    // v4.2: 非单源混排列表统一 3:4，避免同行横竖混排留白
+                    childAspectRatio: (3 / 4) / 1.42,
                   ),
                   itemBuilder: (_, i) {
                     final it = _items[i];
-                    return MediaCard(item: it, src: it.src.isNotEmpty ? it.src : (widget.src ?? ''), videoRatio: it.kind != 'image', onTap: () => _open(it));
+                    return MediaCard(item: it, src: it.src.isNotEmpty ? it.src : (widget.src ?? ''), videoRatio: false, onTap: () => _open(it));
                   },
                 ),
     );

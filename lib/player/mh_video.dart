@@ -60,14 +60,31 @@ class MhVideoController {
     _avFirst = _prefersAvPlayer(url);
   }
 
-  /// HLS / 常见直链视频交给 AVPlayer；其余（插件源等）走 media_kit。
+  /// 容器/路径智能路由内核（v4.2）：
+  /// - .mkv/.avi/.flv/.webm/.rmvb 天生不被系统 AVPlayer 支持 -> 0 秒直走 libmpv (media_kit) 硬解直播，绝不撞 8 秒超时墙；
+  /// - HLS(.m3u8) 与 .mp4/.mov/.m4v 及常见兼容本地流 -> 优先系统 AVPlayer（省电、首帧快）。
+  static bool isMkvOrUnsupportedContainer(String u) {
+    final uri = Uri.tryParse(u);
+    final path = (uri?.path ?? u).toLowerCase();
+    final low = u.toLowerCase();
+    const mpvExts = ['.mkv', '.avi', '.flv', '.webm', '.rmvb', '.wmv', '.ts'];
+    if (mpvExts.any((ext) => path.endsWith(ext))) {
+      // HLS .m3u8 里才会出现 .ts 分片，单文件 .ts 走 mpv
+      if (!LocalHlsProxy.isHls(u)) return true;
+    }
+    final fmt = (uri?.queryParameters['ext'] ?? uri?.queryParameters['fmt'] ?? uri?.queryParameters['container'] ?? '').toLowerCase();
+    if (const {'mkv', 'matroska', 'avi', 'flv', 'webm', 'rmvb'}.contains(fmt)) return true;
+    if (low.contains('.mkv?') || low.contains('format=mkv')) return true;
+    return false;
+  }
+
   static bool _prefersAvPlayer(String u) {
+    if (isMkvOrUnsupportedContainer(u)) return false;
     final low = u.toLowerCase();
     final path = (Uri.tryParse(u)?.path ?? u).toLowerCase();
     if (LocalHlsProxy.isHls(u)) return true;
     if (path.endsWith('.mp4') || path.endsWith('.mov') || path.endsWith('.m4v')) return true;
-    // 本地/图集/AV 的流地址没有扩展名，但实际是 NAS 直出文件：必须走系统 AVPlayer（硬解+Range），
-    // 不能落到 libmpv（iOS 上首帧和解码都明显更慢，且对 302 处理不稳）。
+    // 本地/图集/AV 兼容格式流优先走系统 AVPlayer（硬解+Range）
     const localRoutes = [
       '/api/ls/play', '/api/ls/stream', '/api/ls/localfile', '/api/s/localfile',
       '/api/av/stream', '/api/gal/vstream', '/api/98t/video', '/api/plugins/media/', '/files/',
