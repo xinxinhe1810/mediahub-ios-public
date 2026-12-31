@@ -188,7 +188,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
                       Text(
                         _origReadyIds.contains(_index)
                             ? '当前：原图'
-                            : (_origFailedIds.contains(_index) ? '当前：1600 预览（原图加载失败）' : '当前：1600 预览'),
+                            : (_origFailedIds.contains(_index) ? '当前：缩略图（原图加载失败）' : '当前：缩略图'),
                         style: const TextStyle(color: Colors.white54, fontSize: 10),
                       ),
                     ],
@@ -230,7 +230,6 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
       ..scale(target, target);
     tc.value = m;
     setState(() => _zoom = target);
-    _loadOriginal();
   }
 
   Widget _page(int idx, String raw) {
@@ -249,15 +248,11 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
           if (next.isFinite && (next - _zoom).abs() > .01) {
             setState(() => _zoom = next);
           }
-          if (next > 1.08 && !_origRequested.contains(idx)) {
-            _loadOriginal();
-          }
         },
         onInteractionEnd: (_) {
           final next = tc.value.getMaxScaleOnAxis().clamp(1.0, 4.0);
           if (!next.isFinite) return;
           if ((next - _zoom).abs() > .01) setState(() => _zoom = next);
-          if (next > 1.08 && !_origRequested.contains(idx)) _loadOriginal();
         },
         child: Center(
           child: PrivacyBlur(
@@ -334,7 +329,7 @@ class _ProgressiveImageState extends State<_ProgressiveImage> {
   @override
   void initState() {
     super.initState();
-    _thumb = MediaHubApi.proxyImageUrl(MediaHubApi.thumbUrl(widget.raw, w: 1600));
+    _thumb = MediaHubApi.proxyImageUrl(MediaHubApi.thumbUrl(widget.raw, w: 400));
     _orig = MediaHubApi.proxyImageUrl(MediaHubApi.imageUrl(widget.raw));
     if (_thumb == _orig) {
       _origReady = true;
