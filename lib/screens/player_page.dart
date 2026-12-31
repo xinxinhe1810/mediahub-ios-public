@@ -18,7 +18,7 @@ import '../widgets/privacy_eye.dart';
 /// 全屏播放器（v4.3 设计稿 player / land / drawer + 手势/菜单增强）：
 /// - 竖屏全屏播放：顶部标题/线路/锁屏/蒙眼/菜单，中部快退10s · 播放 · 快进10s，底部进度条与控制条；
 /// - 横屏单列 222pt 选集抽屉：分段 chips + 剧集行（已下载预览/在线编号/当前集高亮）；
-/// - 手势：左右滑快进快退、双击左右 ±10s、长按 2x 倍速、竖滑上半屏亮度 / 下半屏音量；
+/// - 手势：底部进度条带（上下约 60px）横滑 seek、中部右滑/下滑退出、双击左右 ±10s、长按 2x 倍速；
 /// - 播放菜单：硬解/软解切换、倍速、字幕字号/描边/背景、音轨、连播开关；
 /// - 切集按逻辑分集独立续播，进度按分集落盘；播完可自动连播下一集。
 class PlayerPage extends StatefulWidget {
@@ -27,6 +27,7 @@ class PlayerPage extends StatefulWidget {
   final String sourceName;
   final String src;
   final String id;
+  final String epid;
   final Map<String, String> headers;
   final String route;
   final Duration initialPosition;
@@ -35,6 +36,11 @@ class PlayerPage extends StatefulWidget {
   final Set<int> doneEps;
   /// 传入已初始化的控制器时直接使用（保留公开接口兼容）。
   final MhVideoController? controller;
+
+  /// 测试注入：替换真实解码控制器 / 初始化过程（用于验证切集过渡、线路切换）。
+  static MhVideoController Function(String url, Map<String, String> headers, String decodePref)? debugControllerFactory;
+  static Future<void> Function(MhVideoController ctrl)? debugInitializeHook;
+
   const PlayerPage({
     super.key,
     required this.url,
@@ -42,6 +48,7 @@ class PlayerPage extends StatefulWidget {
     required this.sourceName,
     this.src = '',
     this.id = '',
+    this.epid = '',
     this.headers = const {},
     this.route = 'proxy',
     this.initialPosition = Duration.zero,
@@ -82,19 +89,28 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _muted = true;
   double _speed = 1.0;
   String _route = 'proxy';
+  String _url = '';
+  Map<String, String> _headers = const {};
   bool _seeking = false;
   double _seekValue = 0;
   int _lastSaveMs = 0;
   bool _ownsController = true;
   bool _switchingRoute = false;
+  bool _resolving = false;
+  bool _resolveError = false;
   bool _epDrawerOpen = false;
   int _epRange = 0;
   int _curEp = 1;
 
+  // 切集过渡：旧集画面保留到新集首帧 ready；覆盖层显示集号 loading
+  bool _epSwitching = false;
+  int _pendingEp = 1;
+
+  String? _manualPref;
+
   // ---- v4.3 增强：手势 / 播放菜单 / 解码 / 字幕样式 / 音轨 / 连播 ----
   String _decodePref = 'auto';
   double _volume = 1.0;
-  double _brightness = 1.0;
   bool _menuOpen = false;
   bool _autoNext = true;
   bool _completed = false;
@@ -107,13 +123,13 @@ class _PlayerPageState extends State<PlayerPage> {
   Timer? _hudTimer;
   double _dragSeekSec = 0;
   bool _dragSeeking = false;
-  double _vDragAcc = 0;
-  bool _vDragVolume = false;
-  double _vDragStartValue = 1.0;
-  double _vDragStartY = 0;
-  bool _vDragActive = false;
+  bool _panInSeekBand = false;
+  double _panDx = 0;
+  double _panDy = 0;
+  bool _panExitArmed = false;
   bool _boost = false;
   double _boostPrevSpeed = 1.0;
+  final GlobalKey _progressBandKey = GlobalKey();
 
   bool get _isLandscape => MediaQuery.of(context).orientation == Orientation.landscape;
 
@@ -124,15 +140,41 @@ class _PlayerPageState extends State<PlayerPage> {
   String get _routeText {
     switch (_route) {
       case 'proxy':
-        return '代理';
+        return 'NAS 代理';
       case 'local':
-        return '本地';
+        return '本地文件';
       case 'client':
-        return '端侧';
+        return '客户端直连';
       case 'direct':
       default:
-        return '直连';
+        return '直连 CDN';
     }
+  }
+
+  bool get _isManualRoute => _route == 'direct' || _route == 'proxy' || _route == 'client';
+
+  /// 按手动线路偏好调用 playInfo（direct=直连CDN / client=客户端直连 / proxy=NAS 代理）。
+  Future<PlayInfo> _playInfoFor({required int ep, String? epid, required String? manual}) =>
+      MediaHubApi.instance.playInfo(widget.src, widget.id,
+          ep: ep,
+          epid: epid,
+          forceProxy: manual == 'proxy',
+          forceDirect: manual == 'direct',
+          forceClient: manual == 'client');
+
+  MhVideoController _makeController(String url, Map<String, String> headers) {
+    final f = PlayerPage.debugControllerFactory;
+    if (f != null) return f(url, headers, _decodePref);
+    return MhVideoController.networkUrl(Uri.parse(url), httpHeaders: headers, decodePref: _decodePref);
+  }
+
+  Future<void> _initController(MhVideoController c) async {
+    final hook = PlayerPage.debugInitializeHook;
+    if (hook != null) {
+      await hook(c);
+      return;
+    }
+    await c.initialize();
   }
 
   String get _speedText => _speed == _speed.truncateToDouble() ? '${_speed.toInt()}×' : '$_speed×';
@@ -155,30 +197,42 @@ class _PlayerPageState extends State<PlayerPage> {
       setState(() => _epDrawerOpen = false);
       return;
     }
+    final prevEp = _curEp;
     // 先保存旧分集独立进度
     if (_ready) {
       await PlaybackResume.save(widget.src, widget.id, _controller.value.position, ep: _curEp, force: true);
     }
+    if (!mounted) return;
+    // 立即进入过渡态：显示集号 loading，旧集画面保留到新集首帧 ready
     setState(() {
       _epDrawerOpen = false;
       _switchingRoute = true;
+      _epSwitching = true;
+      _pendingEp = targetEp;
       _menuOpen = false;
       _completed = false;
       _advanced = false;
     });
     final t0 = DateTime.now();
+    MhVideoController? nextCtrl;
     try {
-      final info = await MediaHubApi.instance.playInfo(widget.src, widget.id, ep: targetEp, epid: ep.id);
+      final manual = _manualPref ?? await RoutePrefs.manualVideo(widget.src);
+      // 走 playInfo 预热缓存（_prefetchNext 已提前解析并 HEAD 预热）；命中时不回源
+      final info = await _playInfoFor(ep: targetEp, epid: ep.id.isEmpty ? null : ep.id, manual: manual);
       final savedSec = await PlaybackResume.load(widget.src, widget.id, ep: targetEp);
-      final nextCtrl = MhVideoController.networkUrl(Uri.parse(info.url), httpHeaders: info.headers, decodePref: _decodePref);
-      await nextCtrl.initialize();
+      nextCtrl = _makeController(info.url, info.headers);
+      await _initController(nextCtrl);
       await nextCtrl.setVolume(_volume);
       await nextCtrl.setMuted(_muted);
       await nextCtrl.setPlaybackSpeed(_speed);
       if (savedSec > 3) await nextCtrl.seekTo(Duration(seconds: savedSec));
-      await nextCtrl.play();
       final oldCtrl = _controller;
       final ownedOld = _ownsController;
+      // 新集已 ready：暂停旧集（保留画面），再起播新集并替换，避免双音轨
+      if (oldCtrl.value.isPlaying) {
+        try { await oldCtrl.pause(); } catch (_) {}
+      }
+      await nextCtrl.play();
       if (!mounted) {
         await nextCtrl.dispose();
         return;
@@ -200,14 +254,28 @@ class _PlayerPageState extends State<PlayerPage> {
         _playing = true;
         _error = false;
         _switchingRoute = false;
+        _epSwitching = false;
       });
       _prefetchNext(targetEp);
     } catch (_) {
+      try { await nextCtrl?.dispose(); } catch (_) {}
       if (widget.src.isNotEmpty && widget.id.isNotEmpty) {
         MediaHubApi.instance.reportRoute(widget.src, 'video', _route,
             DateTime.now().difference(t0).inMilliseconds, false, extra: {'page': 'player_switch'});
       }
-      if (mounted) setState(() => _switchingRoute = false);
+      if (!mounted) return;
+      setState(() {
+        _switchingRoute = false;
+        _epSwitching = false;
+        _pendingEp = prevEp;
+        _curEp = prevEp;
+      });
+      // 切集失败：恢复上一集（画面/进度未销毁）并提示
+      if (_controller.value.isInitialized && !_controller.value.isPlaying) {
+        try { await _controller.play(); } catch (_) {}
+      }
+      _toast('第 $targetEp 集切换失败，已恢复第 $prevEp 集');
+      _scheduleHide();
     }
   }
 
@@ -233,8 +301,15 @@ class _PlayerPageState extends State<PlayerPage> {
     // 启动时 main() 已 load 过；冷启未 load 时异步补一次（不阻塞首帧）
     PlaybackSettings.ensureLoaded();
     _route = widget.route;
+    _url = widget.url;
+    _headers = widget.headers;
     _curEp = widget.initialEp > 0 ? widget.initialEp : 1;
     _epRange = ((_curEp - 1) ~/ 24).clamp(0, 999);
+    if (widget.src.isNotEmpty) {
+      RoutePrefs.manualVideo(widget.src).then((v) {
+        if (mounted) setState(() => _manualPref = v);
+      });
+    }
     final shared = widget.controller;
     if (shared != null && shared.value.isInitialized) {
       _controller = shared;
@@ -244,8 +319,14 @@ class _PlayerPageState extends State<PlayerPage> {
       _controller.addListener(_onTick);
       _controller.play();
       _scheduleHide();
+    } else if (_url.isEmpty && widget.src.isNotEmpty && widget.id.isNotEmpty) {
+      // v4.4: 详情页点播放立即进入播放器，playInfo/线路解析放到页内 loading 态完成
+      _controller = MhVideoController.networkUrl(Uri.parse('https://pending.invalid/placeholder.m3u8'), decodePref: _decodePref);
+      _ownsController = true;
+      _resolving = true;
+      _resolveAndStart();
     } else {
-      _controller = shared ?? MhVideoController.networkUrl(Uri.parse(widget.url), httpHeaders: widget.headers, decodePref: _decodePref);
+      _controller = shared ?? _makeController(_url, _headers);
       _ownsController = shared == null;
       _controller.addListener(_onTick);
       _startPlayback(_controller);
@@ -282,7 +363,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _prefetchNext(_curEp);
   }
 
-  /// 预热下一集：只取 playInfo（命中客户端 LRU，后续切集不再等解析），失败静默忽略。
+  /// 预热下一集：只取 playInfo（命中客户端 LRU，后续切集不再等解析），并 HEAD 预热首片；失败静默忽略。
   /// 带宽占用可忽略（一次小 JSON 请求），不预拉 m3u8 分片。
   void _prefetchNext(int fromEp) {
     if (!_autoNext || widget.src.isEmpty || widget.id.isEmpty || widget.src == 'av') return;
@@ -292,9 +373,21 @@ class _PlayerPageState extends State<PlayerPage> {
     if (_prefetchedEp == nextEp) return;
     _prefetchedEp = nextEp;
     final lineId = widget.episodes[idx + 1].id;
-    MediaHubApi.instance
-        .playInfo(widget.src, widget.id, ep: nextEp, epid: lineId.isEmpty ? null : lineId)
-        .catchError((_) => PlayInfo('', const {}, 'proxy'));
+    final manual = _manualPref;
+    unawaited(() async {
+      try {
+        final info = await MediaHubApi.instance.playInfo(widget.src, widget.id,
+            ep: nextEp,
+            epid: lineId.isEmpty ? null : lineId,
+            forceProxy: manual == 'proxy',
+            forceDirect: manual == 'direct',
+            forceClient: manual == 'client');
+        if (!mounted) return;
+        if (PlayerPage.debugControllerFactory == null && LocalHlsProxy.isHeadProbeCandidate(info.url)) {
+          await LocalHlsProxy.instance.headProbe(info.url, info.headers);
+        }
+      } catch (_) {}
+    }());
   }
 
   void _degradeToast(MhVideoController c) {
@@ -314,14 +407,69 @@ class _PlayerPageState extends State<PlayerPage> {
     ));
   }
 
+  /// 页内解析：playInfo（命中短 TTL 缓存则秒开）→ 建控制器 → 起播；失败停留在播放器错误态。
+  Future<void> _resolveAndStart({bool retry = false}) async {
+    if (!mounted) return;
+    setState(() {
+      _resolving = true;
+      _resolveError = false;
+      _error = false;
+      _ready = false;
+    });
+    final t0 = DateTime.now();
+    try {
+      final manual = RoutePrefs.videoSync(widget.src) ?? await RoutePrefs.manualVideo(widget.src);
+      _manualPref = manual;
+      final info = await MediaHubApi.instance.playInfo(widget.src, widget.id,
+          ep: _curEp,
+          epid: widget.epid.isEmpty ? null : widget.epid,
+          forceProxy: manual == 'proxy',
+          forceDirect: manual == 'direct',
+          forceClient: manual == 'client');
+      if (!mounted) return;
+      _url = info.url;
+      _headers = info.headers;
+      _route = info.route;
+      MediaHubApi.instance.reportRoute(widget.src, 'video', info.route,
+          DateTime.now().difference(t0).inMilliseconds, true,
+          extra: {'page': retry ? 'player_resolve_retry' : 'player_detail_open'});
+      final old = _controller;
+      final ownedOld = _ownsController;
+      old.removeListener(_onTick);
+      final n = _makeController(_url, _headers);
+      _controller = n;
+      _ownsController = true;
+      n.addListener(_onTick);
+      if (ownedOld) {
+        try { await old.dispose(); } catch (_) {}
+      }
+      if (!mounted) return;
+      setState(() => _resolving = false);
+      await _startPlayback(n);
+    } catch (_) {
+      if (widget.src.isNotEmpty && widget.id.isNotEmpty) {
+        MediaHubApi.instance.reportRoute(widget.src, 'video', _route,
+            DateTime.now().difference(t0).inMilliseconds, false,
+            extra: {'page': retry ? 'player_resolve_retry' : 'player_detail_open'});
+      }
+      if (!mounted) return;
+      setState(() {
+        _resolving = false;
+        _resolveError = true;
+        _error = true;
+        _ready = false;
+      });
+    }
+  }
+
   Future<void> _startPlayback(MhVideoController c) async {
     final t0 = DateTime.now();
     try {
       // v4.2: 起播前只做 HEAD 探测（本地直出流），不再通过 GET 试拉
-      if (LocalHlsProxy.isHeadProbeCandidate(widget.url)) {
-        await LocalHlsProxy.instance.headProbe(widget.url, widget.headers);
+      if (LocalHlsProxy.isHeadProbeCandidate(_url)) {
+        await LocalHlsProxy.instance.headProbe(_url, _headers);
       }
-      await c.initialize();
+      await _initController(c);
       if (widget.src.isNotEmpty && widget.id.isNotEmpty && _route.isNotEmpty) {
         MediaHubApi.instance.reportRoute(widget.src, 'video', _route,
             DateTime.now().difference(t0).inMilliseconds, true,
@@ -338,8 +486,10 @@ class _PlayerPageState extends State<PlayerPage> {
       // 直连播不动时自动回落到 NAS 代理；代理本身失败再报错
       if (_route != 'proxy' && widget.src.isNotEmpty && widget.id.isNotEmpty) {
         if (!mounted) return;
-        final fallback = MediaHubApi.playUrl(widget.src, widget.id, ep: widget.initialEp);
+        final fallback = MediaHubApi.playUrl(widget.src, widget.id, ep: _curEp);
         _route = 'proxy';
+        _url = fallback;
+        _headers = const {};
         try {
           await c.openUrl(fallback, newHeaders: const {});
           _controller = c;
@@ -348,7 +498,7 @@ class _PlayerPageState extends State<PlayerPage> {
           return;
         } catch (_) {}
         try { c.removeListener(_onTick); await c.dispose(); } catch (_) {}
-        final n = MhVideoController.networkUrl(Uri.parse(fallback), decodePref: _decodePref);
+        final n = _makeController(fallback, const {});
         _controller = n;
         n.addListener(_onTick);
         await _startPlayback(n);
@@ -365,8 +515,13 @@ class _PlayerPageState extends State<PlayerPage> {
   /// 错误态重试：用当前解码偏好重建控制器，从头播放。
   Future<void> _retry() async {
     if (_switchingRoute) return;
+    if (_url.isEmpty) {
+      await _resolveAndStart(retry: true);
+      return;
+    }
     setState(() {
       _error = false;
+      _resolveError = false;
       _switchingRoute = true;
     });
     final old = _controller;
@@ -375,7 +530,7 @@ class _PlayerPageState extends State<PlayerPage> {
     if (owned) {
       try { await old.dispose(); } catch (_) {}
     }
-    final n = MhVideoController.networkUrl(Uri.parse(widget.url), httpHeaders: widget.headers, decodePref: _decodePref);
+    final n = _makeController(_url, _headers);
     _controller = n;
     _ownsController = true;
     n.addListener(_onTick);
@@ -388,8 +543,16 @@ class _PlayerPageState extends State<PlayerPage> {
     if (widget.src.isNotEmpty && widget.id.isNotEmpty) {
       final target = _route == 'proxy' ? 'direct' : 'proxy';
       await RoutePrefs.setManualVideo(widget.src, target);
+      _manualPref = target;
+      if (_url.isEmpty) {
+        await _resolveAndStart(retry: true);
+        return;
+      }
       final info = await MediaHubApi.instance.playInfo(widget.src, widget.id,
-          ep: _curEp, forceProxy: target == 'proxy', forceDirect: target == 'direct');
+          ep: _curEp, epid: widget.epid.isEmpty ? null : widget.epid,
+          forceProxy: target == 'proxy', forceDirect: target == 'direct', forceClient: target == 'client');
+      _url = info.url;
+      _headers = info.headers;
       _route = info.route;
     }
     await _retry();
@@ -488,7 +651,7 @@ class _PlayerPageState extends State<PlayerPage> {
     final pos = _controller.value.position;
     final wasPlaying = _controller.value.isPlaying || _playing;
     setState(() => _switchingRoute = true);
-    final next = MhVideoController.networkUrl(Uri.parse(widget.url), httpHeaders: widget.headers, decodePref: pref);
+    final next = _makeController(_url, _headers);
     try {
       await next.initialize();
       await next.setVolume(_volume);
@@ -599,93 +762,107 @@ class _PlayerPageState extends State<PlayerPage> {
     _showHud('${_speedText} 倍速', ms: 600);
   }
 
-  // ---- 左右滑快进/快退（松手生效）+ 竖滑亮度/音量 ----
-  void _onHorizontalDragStart(DragStartDetails d) {
-    if (_locked || !_ready || _epDrawerOpen || _menuOpen) return;
-    if (_controller.value.duration.inMilliseconds <= 0) return;
-    _dragSeeking = true;
-    _dragSeekSec = 0;
-    _hideTimer?.cancel();
+  // ---- iOS 手势：底部进度条带内横滑 seek；其余区域右滑/下滑退出 ----
+  bool _inSeekBand(Offset global) {
+    final ctx = _progressBandKey.currentContext;
+    if (ctx == null) return false;
+    final box = ctx.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return false;
+    final origin = box.localToGlobal(Offset.zero);
+    final rect = Rect.fromLTWH(origin.dx, origin.dy, box.size.width, box.size.height).inflate(60);
+    return rect.contains(global);
   }
 
-  void _onHorizontalDragUpdate(DragUpdateDetails d) {
-    if (!_dragSeeking) return;
-    final w = MediaQuery.of(context).size.width;
-    if (w <= 0) return;
-    // 整屏宽度 ≈ 90 秒，手感适中
-    _dragSeekSec += (d.primaryDelta ?? 0) / w * 90;
-    final target = _clampTarget(_controller.value.position.inMilliseconds + (_dragSeekSec * 1000).round());
-    final sec = _dragSeekSec.round();
-    _showHud(
-      '${sec >= 0 ? '快进' : '快退'} ${sec.abs()} 秒 → ${_fmt(Duration(milliseconds: target))}',
-      icon: sec >= 0 ? Icons.fast_forward_rounded : Icons.fast_rewind_rounded,
-      ms: 5000,
-    );
-  }
-
-  Future<void> _onHorizontalDragEnd(DragEndDetails d) async {
-    if (!_dragSeeking) return;
-    _dragSeeking = false;
-    final sec = _dragSeekSec.round();
-    _dragSeekSec = 0;
-    if (sec.abs() >= 1) {
-      await _skipBy(sec);
-      _showHud(
-        '${sec >= 0 ? '快进' : '快退'} ${sec.abs()} 秒',
-        icon: sec >= 0 ? Icons.fast_forward_rounded : Icons.fast_rewind_rounded,
-        ms: 700,
-      );
-    } else {
-      _hudTimer?.cancel();
-      if (mounted) setState(() => _hud = null);
-    }
-    _scheduleHide();
-  }
-
-  void _onVerticalDragStart(DragStartDetails d) {
+  void _onPanStart(DragStartDetails d) {
     if (_locked || _epDrawerOpen || _menuOpen) return;
-    _vDragActive = true;
-    _vDragAcc = 0;
-    _vDragStartY = d.localPosition.dy;
-    final h = MediaQuery.of(context).size.height;
-    // 上半屏调亮度，下半屏调音量
-    _vDragVolume = _vDragStartY >= h / 2;
-    _vDragStartValue = _vDragVolume ? _volume : _brightness;
-    _hideTimer?.cancel();
-  }
-
-  void _onVerticalDragUpdate(DragUpdateDetails d) {
-    if (!_vDragActive) return;
-    final h = MediaQuery.of(context).size.height;
-    if (h <= 0) return;
-    _vDragAcc += -(d.primaryDelta ?? 0) / (h * 0.5);
-    final v = (_vDragStartValue + _vDragAcc).clamp(0.0, 1.0);
-    if (_vDragVolume) {
-      setState(() => _volume = v);
-      if (_muted && v > 0) {
-        _muted = false;
-        _controller.setMuted(false);
-      }
-      _controller.setVolume(v);
-      PlaybackSettings.setVolume(v);
-      _showHud('音量 ${(v * 100).round()}%', icon: v <= 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, ms: 700);
-    } else {
-      setState(() => _brightness = v);
-      _showHud('亮度 ${(v * 100).round()}%', icon: Icons.brightness_6_rounded, ms: 700);
+    _panDx = 0;
+    _panDy = 0;
+    _panExitArmed = false;
+    _panInSeekBand = _inSeekBand(d.globalPosition) &&
+        _ready &&
+        _controller.value.duration.inMilliseconds > 0;
+    if (_panInSeekBand) {
+      _dragSeeking = true;
+      _dragSeekSec = 0;
+      _hideTimer?.cancel();
     }
   }
 
-  Future<void> _onVerticalDragEnd(DragEndDetails d) async {
-    if (!_vDragActive) return;
-    _vDragActive = false;
-    // 竖屏从顶部区域快速下滑仍可关闭播放器（保留原手势）
-    if (!_isLandscape &&
-        _vDragStartY < MediaQuery.of(context).size.height * 0.3 &&
-        (d.primaryVelocity ?? 0) > 500) {
+  void _onPanUpdate(DragUpdateDetails d) {
+    if (_panInSeekBand) {
+      if (!_dragSeeking) return;
+      final w = MediaQuery.of(context).size.width;
+      if (w <= 0) return;
+      // 整屏宽度 ≈ 90 秒，手感适中
+      _dragSeekSec += d.delta.dx / w * 90;
+      final target = _clampTarget(_controller.value.position.inMilliseconds + (_dragSeekSec * 1000).round());
+      final sec = _dragSeekSec.round();
+      _showHud(
+        '${sec >= 0 ? '快进' : '快退'} ${sec.abs()} 秒 → ${_fmt(Duration(milliseconds: target))}',
+        icon: sec >= 0 ? Icons.fast_forward_rounded : Icons.fast_rewind_rounded,
+        ms: 5000,
+      );
+      return;
+    }
+    if (_panExitArmed) return;
+    _panDx += d.delta.dx;
+    _panDy += d.delta.dy;
+    final right = _panDx > 80 && _panDx > _panDy.abs() * 1.2;
+    final down = _panDy > 110 && _panDy > _panDx.abs() * 1.2;
+    if (right || down) {
+      _panExitArmed = true;
+      _showHud('松手返回', icon: right ? Icons.swipe_right_rounded : Icons.swipe_down_rounded, ms: 2000);
+    }
+  }
+
+  Future<void> _onPanEnd(DragEndDetails d) async {
+    if (_panInSeekBand) {
+      _panInSeekBand = false;
+      if (!_dragSeeking) return;
+      _dragSeeking = false;
+      final sec = _dragSeekSec.round();
+      _dragSeekSec = 0;
+      if (sec.abs() >= 1) {
+        await _skipBy(sec);
+        _showHud(
+          '${sec >= 0 ? '快进' : '快退'} ${sec.abs()} 秒',
+          icon: sec >= 0 ? Icons.fast_forward_rounded : Icons.fast_rewind_rounded,
+          ms: 700,
+        );
+      } else {
+        _hudTimer?.cancel();
+        if (mounted) setState(() => _hud = null);
+      }
+      _scheduleHide();
+      return;
+    }
+    if (_panExitArmed || _shouldExitByVelocity(d)) {
+      _panDx = 0;
+      _panDy = 0;
+      _panExitArmed = false;
       await _close();
       return;
     }
-    _scheduleHide();
+    _panDx = 0;
+    _panDy = 0;
+    _panExitArmed = false;
+  }
+
+  bool _shouldExitByVelocity(DragEndDetails d) {
+    final vx = d.velocity.pixelsPerSecond.dx;
+    final vy = d.velocity.pixelsPerSecond.dy;
+    final right = (_panDx > 90 || (vx > 700 && _panDx > 50)) && _panDx > _panDy.abs() * 1.2;
+    final down = (_panDy > 130 || (vy > 800 && _panDy > 60)) && _panDy > _panDx.abs() * 1.2;
+    return right || down;
+  }
+
+  void _onPanCancel() {
+    _panInSeekBand = false;
+    _dragSeeking = false;
+    _dragSeekSec = 0;
+    _panDx = 0;
+    _panDy = 0;
+    _panExitArmed = false;
   }
 
   int _clampTarget(int ms) {
@@ -748,41 +925,128 @@ class _PlayerPageState extends State<PlayerPage> {
     });
   }
 
-  Future<void> _toggleRoute() async {
+  Future<void> _openRouteSheet() async {
     if (_switchingRoute || widget.src.isEmpty || widget.id.isEmpty) return;
-    if (_route != 'direct' && _route != 'proxy') return;
-    final prev = _route;
-    final target = prev == 'proxy' ? 'direct' : 'proxy';
-    final pos = _controller.value.position;
-    final wasPlaying = _controller.value.isPlaying;
+    final current = _manualPref; // null = 自动
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: const Color(0xFF101218),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+              child: Row(
+                children: [
+                  const Text('播放线路', style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700)),
+                  const Spacer(),
+                  Text('当前：$_routeText', style: const TextStyle(color: Colors.white54, fontSize: 11)),
+                ],
+              ),
+            ),
+            _routeOptionRow(ctx, value: 'auto', label: '自动（推荐）', desc: '按当前网络自动选择最优线路', selected: current == null),
+            _routeOptionRow(ctx, value: 'direct', label: '直连 CDN', desc: '手机直接连 CDN，不占 NAS 带宽', selected: current == 'direct'),
+            _routeOptionRow(ctx, value: 'client', label: '客户端直连', desc: '在手机上按规则解析出 CDN 直链，不经过 NAS 解析', selected: current == 'client'),
+            _routeOptionRow(ctx, value: 'proxy', label: 'NAS 代理', desc: '经 NAS 代理转发，兼容性最好', selected: current == 'proxy'),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    await _selectRoute(picked == 'auto' ? null : picked);
+  }
+
+  Widget _routeOptionRow(BuildContext ctx, {required String value, required String label, required String desc, required bool selected}) {
+    return InkWell(
+      key: ValueKey('route-opt-$value'),
+      onTap: () => Navigator.pop(ctx, value),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(label, style: TextStyle(color: selected ? AppColors.accent : Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 2),
+                  Text(desc, style: const TextStyle(color: Colors.white38, fontSize: 10)),
+                ],
+              ),
+            ),
+            if (selected) const Icon(Icons.check_rounded, color: AppColors.accent, size: 18),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 手动切换线路：写偏好 → 重新解析 → 新控制器就绪后替换；失败回退旧线路并恢复偏好。
+  Future<void> _selectRoute(String? target) async {
+    if (_switchingRoute || widget.src.isEmpty || widget.id.isEmpty) return;
+    final prevPref = _manualPref;
+    final prevRoute = _route;
+    if (target == prevPref) return;
+    final pos = _ready ? _controller.value.position : Duration.zero;
+    final wasPlaying = _controller.value.isPlaying || _playing;
     setState(() => _switchingRoute = true);
+    MhVideoController? next;
     try {
       await RoutePrefs.setManualVideo(widget.src, target);
-      PlayInfo info;
-      try {
-        info = await MediaHubApi.instance.playInfo(widget.src, widget.id,
-            ep: widget.initialEp, forceProxy: target == 'proxy', forceDirect: target == 'direct');
-      } catch (_) {
-        info = PlayInfo(MediaHubApi.playUrl(widget.src, widget.id, ep: widget.initialEp), const {}, target);
+      _manualPref = target;
+      final info = await MediaHubApi.instance.playInfo(widget.src, widget.id,
+          ep: _curEp,
+          epid: widget.epid.isEmpty ? null : widget.epid,
+          forceProxy: target == 'proxy',
+          forceDirect: target == 'direct',
+          forceClient: target == 'client');
+      next = _makeController(info.url, info.headers);
+      await _initController(next);
+      await next.setVolume(_volume);
+      await next.setMuted(_muted);
+      await next.setPlaybackSpeed(_speed);
+      if (pos.inMilliseconds > 0) await next.seekTo(pos);
+      final oldCtrl = _controller;
+      final ownedOld = _ownsController;
+      if (oldCtrl.value.isPlaying) {
+        try { await oldCtrl.pause(); } catch (_) {}
       }
-      var actual = info.route == 'proxy' ? 'proxy' : (info.route == 'local' ? 'local' : 'direct');
-      try {
-        await _controller.openUrl(info.url, newHeaders: info.headers);
-      } catch (_) {
-        if (target != 'direct') rethrow;
-        // 直连失败自动回落代理
-        final fb = MediaHubApi.playUrl(widget.src, widget.id, ep: widget.initialEp);
-        await _controller.openUrl(fb, newHeaders: const {});
-        actual = 'proxy';
-        await RoutePrefs.setManualVideo(widget.src, actual);
+      if (wasPlaying) await next.play();
+      if (!mounted) {
+        await next.dispose();
+        return;
       }
-      await _controller.seekTo(pos);
-      if (wasPlaying) await _controller.play();
-      if (mounted) setState(() { _route = actual; _switchingRoute = false; });
+      oldCtrl.removeListener(_onTick);
+      if (ownedOld) await oldCtrl.dispose();
+      _controller = next;
+      _ownsController = true;
+      _controller.addListener(_onTick);
+      setState(() {
+        _url = info.url;
+        _headers = info.headers;
+        _route = info.route;
+        _ready = true;
+        _error = false;
+        _resolveError = false;
+        _switchingRoute = false;
+      });
+      _toast('已切换到$_routeText线路');
       _scheduleHide();
     } catch (_) {
-      await RoutePrefs.setManualVideo(widget.src, prev);
-      if (mounted) setState(() => _switchingRoute = false);
+      try { await next?.dispose(); } catch (_) {}
+      await RoutePrefs.setManualVideo(widget.src, prevPref);
+      _manualPref = prevPref;
+      _route = prevRoute;
+      if (!mounted) return;
+      setState(() => _switchingRoute = false);
+      if (wasPlaying && _controller.value.isInitialized) {
+        try { await _controller.play(); } catch (_) {}
+      }
+      _toast('线路切换失败，已恢复$_routeText');
+      _scheduleHide();
     }
   }
 
@@ -812,51 +1076,69 @@ class _PlayerPageState extends State<PlayerPage> {
         onLongPressStart: (_) => _beginBoost(),
         onLongPressEnd: (_) => _endBoost(),
         onLongPressCancel: _endBoost,
-        onHorizontalDragStart: _onHorizontalDragStart,
-        onHorizontalDragUpdate: _onHorizontalDragUpdate,
-        onHorizontalDragEnd: _onHorizontalDragEnd,
-        onVerticalDragStart: _onVerticalDragStart,
-        onVerticalDragUpdate: _onVerticalDragUpdate,
-        onVerticalDragEnd: _onVerticalDragEnd,
+        onPanStart: _onPanStart,
+        onPanUpdate: _onPanUpdate,
+        onPanEnd: _onPanEnd,
+        onPanCancel: _onPanCancel,
         child: Stack(
           fit: StackFit.expand,
           children: [
             // 播放画面
             Center(
-              child: _error
-                  ? Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.error_outline_rounded, color: Colors.white54, size: 40),
-                        const SizedBox(height: 10),
-                        const Text('播放失败，稍后重试', style: TextStyle(color: Colors.white70, fontSize: 13)),
-                        const SizedBox(height: 12),
-                        Row(
+              child: _resolving
+                  ? _loadingSkeleton()
+                  : _error
+                      ? Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            _softPillAction('重试', _retry, key: const ValueKey('player-retry')),
-                            const SizedBox(width: 8),
-                            _softPillAction('换一条线路', _retrySwitchRoute, key: const ValueKey('player-switch-route')),
+                            const Icon(Icons.error_outline_rounded, color: Colors.white54, size: 40),
+                            const SizedBox(height: 10),
+                            Text(_resolveError ? '播放线路解析失败，请重试或换线路' : '播放失败，稍后重试',
+                                style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                            const SizedBox(height: 12),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _softPillAction('重试', _retry, key: const ValueKey('player-retry')),
+                                const SizedBox(width: 8),
+                                _softPillAction('换一条线路', _retrySwitchRoute, key: const ValueKey('player-switch-route')),
+                              ],
+                            ),
                           ],
-                        ),
-                      ],
-                    )
-                  : !_ready
-                      ? const CupertinoActivityIndicator(radius: 16, color: Colors.white)
-                      : PrivacyVideo(
-                          child: AspectRatio(
-                            aspectRatio: v.aspectRatio > 0 ? v.aspectRatio : 16 / 9,
-                            child: _controller.buildVideo(),
-                          ),
-                        ),
+                        )
+                      : !_ready
+                          ? _loadingSkeleton()
+                          : PrivacyVideo(
+                              child: AspectRatio(
+                                aspectRatio: v.aspectRatio > 0 ? v.aspectRatio : 16 / 9,
+                                child: _controller.buildVideo(),
+                              ),
+                            ),
             ),
-            // 亮度蒙层（上半屏竖滑调亮度）
-            if (_brightness < 1.0)
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: ColoredBox(color: Colors.black.withValues(alpha: (1 - _brightness).clamp(0.0, 0.72))),
+            // 切集过渡：旧集画面保留在下层，新集 ready 后覆盖层淡出
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 200),
+                  child: _epSwitching
+                      ? Container(
+                          key: const ValueKey('player-ep-loading'),
+                          color: const Color(0x99050707),
+                          alignment: Alignment.center,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const CupertinoActivityIndicator(radius: 16, color: Colors.white),
+                              const SizedBox(height: 12),
+                              Text('正在加载第 $_pendingEp 集…',
+                                  style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
+                            ],
+                          ),
+                        )
+                      : const SizedBox.shrink(key: ValueKey('player-ep-idle')),
                 ),
               ),
+            ),
             // 上下压暗渐变（设计稿 cinema 蒙层）
             Positioned.fill(
               child: IgnorePointer(
@@ -911,10 +1193,11 @@ class _PlayerPageState extends State<PlayerPage> {
                       const SizedBox(width: 6),
                       Flexible(
                         child: GestureDetector(
+                          key: const ValueKey('player-route-pill'),
                           behavior: HitTestBehavior.opaque,
-                          onTap: (_route == 'direct' || _route == 'proxy') && !_switchingRoute ? _toggleRoute : null,
+                          onTap: _switchingRoute ? null : _openRouteSheet,
                           child: _softPill(
-                            _switchingRoute ? '切换中…' : '线路 1 · ${_route == 'local' ? '本地' : '自动$_routeText'}${(_route == 'direct' || _route == 'proxy') ? ' ⇄' : ''}',
+                            _switchingRoute ? '切换中…' : '线路 · $_routeText${_isManualRoute ? ' ⇄' : ''}',
                           ),
                         ),
                       ),
@@ -989,8 +1272,10 @@ class _PlayerPageState extends State<PlayerPage> {
                         ],
                       ),
                       const SizedBox(height: 8),
-                      // 时间轴
-                      Row(
+                      // 时间轴（进度条上下 60px 带为 seek 手势区）
+                      KeyedSubtree(
+                        key: _progressBandKey,
+                        child: Row(
                         children: [
                           Text(_fmt(v.position), style: _timeStyle),
                           Expanded(
@@ -1023,6 +1308,7 @@ class _PlayerPageState extends State<PlayerPage> {
                           ),
                           Text(_fmt(v.duration), style: _timeStyle),
                         ],
+                      ),
                       ),
                       const SizedBox(height: 2),
                       // deck：上一集 · 选集 · 下一集 · 倍速 · 字幕
@@ -1099,7 +1385,7 @@ class _PlayerPageState extends State<PlayerPage> {
                   ),
                 ),
               ),
-            // 手势/操作轻提示浮层（快进秒数 / 音量 / 亮度 / 2x）
+            // 手势/操作轻提示浮层（快进秒数 / 2x / 返回）
             if (_hud != null)
               Positioned(
                 top: pad.top + (land ? 54 : 86),
@@ -1289,6 +1575,47 @@ class _PlayerPageState extends State<PlayerPage> {
               ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _loadingSkeleton() {
+    return Container(
+      key: const ValueKey('player-resolving'),
+      width: 320,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AspectRatio(
+            aspectRatio: 16 / 9,
+            child: Container(
+              decoration: BoxDecoration(
+                color: const Color(0xFF101218),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0x1FFFFFFF)),
+              ),
+              alignment: Alignment.center,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const CupertinoActivityIndicator(radius: 15, color: Colors.white70),
+                  const SizedBox(height: 10),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Text(
+                      _displayTitle.isEmpty ? '正在加载' : _displayTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          const Text('正在解析播放线路…', style: TextStyle(color: Colors.white38, fontSize: 11)),
+        ],
       ),
     );
   }

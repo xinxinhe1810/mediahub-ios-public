@@ -63,7 +63,7 @@ void main() {
       expect(MhVideoController.prefersAvPlayerFor('https://cdn.test/a.m3u8', 'sw'), isFalse);
     });
 
-    testWidgets('手势：双击右侧 +10s、左右滑快进、长按 2x、竖滑亮度/音量', (tester) async {
+    testWidgets('手势：双击右侧 +10s、仅底部进度条区横滑快进、长按 2x；竖滑不再调亮度/音量', (tester) async {
       tester.view.physicalSize = const Size(375, 812);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -88,10 +88,13 @@ void main() {
       expect(find.text('快退 10 秒'), findsOneWidget);
       await tester.pump(const Duration(milliseconds: 1100));
 
-      // 左右滑动：右滑出现「快进 N 秒」提示
-      await tester.timedDragFrom(const Offset(80, 260), const Offset(170, 0), const Duration(milliseconds: 400));
+      // 底部进度条带内横滑：出现「快进 N 秒」提示
+      final sliderRect = tester.getRect(find.byType(Slider));
+      await tester.timedDragFrom(
+          Offset(sliderRect.center.dx - 80, sliderRect.center.dy + 40), const Offset(170, 0), const Duration(milliseconds: 400));
       await tester.pump();
       expect(find.textContaining('快进'), findsWidgets);
+      await tester.pump(const Duration(milliseconds: 1100));
 
       // 长按 2x 倍速：按住期间 HUD，松手恢复
       final g = await tester.startGesture(const Offset(180, 260));
@@ -102,15 +105,15 @@ void main() {
       expect(find.text('1× 倍速'), findsOneWidget);
       await tester.pump(const Duration(milliseconds: 900));
 
-      // 上半屏竖滑 → 亮度
-      await tester.timedDragFrom(const Offset(180, 180), const Offset(0, 90), const Duration(milliseconds: 500));
+      // 竖滑不再调亮度/音量（小幅竖滑不触发退出）
+      await tester.timedDragFrom(const Offset(180, 180), const Offset(0, 40), const Duration(milliseconds: 500));
       await tester.pump();
-      expect(find.textContaining('亮度'), findsOneWidget);
-
-      // 下半屏竖滑 → 音量
-      await tester.timedDragFrom(const Offset(180, 520), const Offset(0, 90), const Duration(milliseconds: 500));
+      expect(find.textContaining('亮度'), findsNothing);
+      expect(find.textContaining('音量'), findsNothing);
+      await tester.timedDragFrom(const Offset(180, 520), const Offset(0, 40), const Duration(milliseconds: 500));
       await tester.pump();
-      expect(find.textContaining('音量'), findsOneWidget);
+      expect(find.textContaining('亮度'), findsNothing);
+      expect(find.textContaining('音量'), findsNothing);
 
       await tester.pump(const Duration(seconds: 2));
       await tester.pumpWidget(const SizedBox.shrink());

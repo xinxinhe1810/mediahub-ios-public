@@ -20,6 +20,7 @@ import '../navigation/transitions.dart';
 import '../widgets/privacy_eye.dart';
 import 'author_gallery_pages.dart';
 import 'image_viewer_page.dart';
+import 'kind_items_page.dart';
 import 'tags_pages.dart';
 import 'player_page.dart';
 
@@ -48,6 +49,8 @@ class DetailPage extends StatefulWidget {
 class _DetailPageState extends State<DetailPage> {
   bool _epOpen = false;
   int _imgWindow = 24; // 长帖按批展开防 shrinkWrap 一次性解码百图 OOM，绝不用 +N 遮挡
+  final ScrollController _scroll = ScrollController();
+  bool _imgAutoBusy = false;
   MediaDetail? _detail;
   List<MediaItem> _related = const [];
   bool _loading = true;
@@ -73,7 +76,29 @@ class _DetailPageState extends State<DetailPage> {
   @override
   void initState() {
     super.initState();
+    _scroll.addListener(_onScroll);
     _load();
+  }
+
+  @override
+  void dispose() {
+    _scroll.removeListener(_onScroll);
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// cpt 图集：滚动到底自动展开下一批（保留分批渲染），其它源仍手动「加载更多」。
+  void _onScroll() {
+    if (widget.source.key != 'cpt') return;
+    final d = _detail;
+    if (d == null || _imgWindow >= d.imgs.length) return;
+    if (!_scroll.hasClients) return;
+    final pos = _scroll.position;
+    if (pos.pixels >= pos.maxScrollExtent - 240 && !_imgAutoBusy) {
+      _imgAutoBusy = true;
+      setState(() => _imgWindow = (_imgWindow + 24).clamp(24, d.imgs.length));
+      WidgetsBinding.instance.addPostFrameCallback((_) => _imgAutoBusy = false);
+    }
   }
 
   Future<void> _load() async {
@@ -104,9 +129,15 @@ class _DetailPageState extends State<DetailPage> {
         if (mounted && v.isNotEmpty) setState(() => _doneEps = v);
       });
       if (d.related.isEmpty) {
-        MediaHubApi.instance.sRelated(widget.source.key, _vid).then((rows) {
-          if (mounted && rows.isNotEmpty) setState(() => _related = rows);
-        });
+        if (widget.source.key == 'av') {
+          MediaHubApi.instance.avRelated(_vid).then((rows) {
+            if (mounted && rows.isNotEmpty) setState(() => _related = rows);
+          });
+        } else {
+          MediaHubApi.instance.sRelated(widget.source.key, _vid).then((rows) {
+            if (mounted && rows.isNotEmpty) setState(() => _related = rows);
+          });
+        }
       }
       if (d.author.isNotEmpty) {
         MediaHubApi.instance.followList().then((rows) {
@@ -134,30 +165,18 @@ class _DetailPageState extends State<DetailPage> {
       return;
     }
     final targetEp = ep > 0 ? ep : 1;
+    final lineId = d.lines.isNotEmpty ? (d.lines[_lineIdx.clamp(0, d.lines.length - 1)]['id'] ?? '') : '';
     setState(() => _curEp = targetEp);
-    final lineId = d.lines.isNotEmpty ? d.lines[_lineIdx.clamp(0, d.lines.length - 1)]['id'] : null;
-    final manual = RoutePrefs.videoSync(widget.source.key) ?? await RoutePrefs.manualVideo(widget.source.key);
-    if (!mounted) return;
-    final t0 = DateTime.now();
-    PlayInfo info;
-    try {
-      info = await MediaHubApi.instance.playInfo(widget.source.key, _vid, ep: targetEp, epid: lineId,
-          forceProxy: manual == 'proxy', forceDirect: manual == 'direct');
-    } catch (_) {
-      info = PlayInfo(MediaHubApi.playUrl(widget.source.key, _vid, ep: targetEp), const {}, 'proxy');
-    }
-    if (!mounted) return;
-    MediaHubApi.instance.reportRoute(widget.source.key, 'video', info.route,
-        DateTime.now().difference(t0).inMilliseconds, true, extra: {'page': 'detail_launch'});
-    // v4.2: 详情页点击播放直接进入竖屏全屏 PlayerPage，不再内联播放
+    // v4.4: 立即 push 播放器（loading 骨架在播放器内展示），解析 playInfo 交给 PlayerPage，
+    // 不再 await 完再跳转，避免点播放 1~2 秒无反馈。解析失败在播放器内重试/换线路。
     final res = await Navigator.of(context).push<dynamic>(fadeScaleRoute(PlayerPage(
-      url: info.url,
+      url: '',
       title: d.title,
       sourceName: widget.source.name,
       src: widget.source.key,
       id: _vid,
-      headers: info.headers,
-      route: info.route,
+      epid: lineId,
+      route: RoutePrefs.videoSync(widget.source.key) ?? 'proxy',
       initialEp: targetEp,
       episodes: d.eps,
       doneEps: _doneEps,
@@ -182,7 +201,7 @@ class _DetailPageState extends State<DetailPage> {
   /// 归档补缺重试成功后静默刷新详情（不显示整页 loading）。
   Future<void> _refreshDetailQuiet() async {
     try {
-      final d = await MediaHubApi.instance.detail(widget.source.key, widget.item.id);
+      final d = await MediaHubApi.instance.detail(widget.source.key, widget.item.id, refresh: true);
       if (mounted && (d.title.isNotEmpty || d.archive.isNotEmpty)) setState(() => _detail = d);
     } catch (_) {}
   }
@@ -276,6 +295,7 @@ class _DetailPageState extends State<DetailPage> {
                           ),
                         )
                       : ListView(
+                          controller: _scroll,
                           padding: const EdgeInsets.fromLTRB(14, 4, 14, 32),
                           children: [
                             ClipRRect(
@@ -349,6 +369,18 @@ class _DetailPageState extends State<DetailPage> {
                                       ),
                                     ),
                                   ),
+                                ],
+                              ),
+                            ],
+                            if (widget.source.key == 'av' && (d.actor.isNotEmpty || d.studio.isNotEmpty || d.cls.isNotEmpty)) ...[
+                              const SizedBox(height: 9),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  if (d.actor.isNotEmpty) _avChip('actor', '演员', d.actor),
+                                  if (d.studio.isNotEmpty) _avChip('studio', '片商', d.studio),
+                                  if (d.cls.isNotEmpty) _avChip('cls', '分类', d.cls),
                                 ],
                               ),
                             ],
@@ -591,6 +623,7 @@ class _DetailPageState extends State<DetailPage> {
                                   final u = MediaHubApi.thumbUrl(d.imgs[i], w: 400);
                                   final meta = _imgMetaAt(d, i);
                                   return Stack(
+                                    key: ValueKey('detail-img-$i'),
                                     fit: StackFit.expand,
                                     children: [
                                       InkWell(
@@ -647,20 +680,26 @@ class _DetailPageState extends State<DetailPage> {
                                 Padding(
                                   padding: const EdgeInsets.only(top: 10),
                                   child: Center(
-                                    child: OutlinedButton(
-                                      onPressed: () => setState(() => _imgWindow += 24),
-                                      child: Text('继续展开更多图片（已展示 $_imgWindow / ${d.imgs.length} 张）'),
-                                    ),
+                                    child: widget.source.key == 'cpt'
+                                        ? Text(
+                                            '继续下滑加载更多（已展示 $_imgWindow / ${d.imgs.length} 张）',
+                                            key: const ValueKey('detail-img-progress'),
+                                            style: const TextStyle(fontSize: 11, color: AppColors.text3),
+                                          )
+                                        : OutlinedButton(
+                                            onPressed: () => setState(() => _imgWindow += 24),
+                                            child: Text('继续展开更多图片（已展示 $_imgWindow / ${d.imgs.length} 张）'),
+                                          ),
                                   ),
                                 ),
                               const SizedBox(height: 18),
                             ],
-                            if ((_related.isNotEmpty ? _related : d.related).isNotEmpty || d.tags.isNotEmpty) ...[
+                            if ((_related.isNotEmpty ? _related : d.related).isNotEmpty || (widget.source.key != 'av' && d.tags.isNotEmpty)) ...[
                               Row(
                                 children: [
-                                  const Text('相关推荐', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                                  Text(widget.source.key == 'av' ? '相似推荐' : '相关推荐', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
                                   const Spacer(),
-                                  if (d.tags.isNotEmpty)
+                                  if (d.tags.isNotEmpty && widget.source.key != 'av')
                                     TextButton(
                                       onPressed: () => Navigator.of(context).push(CupertinoPageRoute(
                                         builder: (_) => TagItemsPage(
@@ -839,6 +878,22 @@ class _DetailPageState extends State<DetailPage> {
       if (mounted) setState(() => _subbed = !_subbed);
     } catch (_) {}
     if (mounted) setState(() => _subBusy = false);
+  }
+
+  /// AV 详情聚合 chip：演员/片商/分类 → 对应 kind 聚合列表页。
+  Widget _avChip(String kind, String label, String value) {
+    return InkWell(
+      key: ValueKey('av-chip-$kind'),
+      borderRadius: BorderRadius.circular(7),
+      onTap: () => Navigator.of(context).push(CupertinoPageRoute(
+        builder: (_) => KindItemsPage(src: 'av', kind: '$kind/$value', title: '$label · $value'),
+      )),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(7)),
+        child: Text('$label · $value', style: const TextStyle(fontSize: 10, color: AppColors.text2, fontWeight: FontWeight.w500)),
+      ),
+    );
   }
 
   Widget _plainAction({required IconData icon, required String label, VoidCallback? onTap, bool active = false}) {

@@ -265,13 +265,37 @@ class MediaHubApi {
     return '$_base/api/s/epthumb?src=${Uri.encodeQueryComponent(src)}&vid=${Uri.encodeQueryComponent(vid)}&ep=$ep&title=${Uri.encodeQueryComponent(title)}';
   }
 
-  Future<MediaDetail> detail(String src, String id) async {
+  /// 详情短 TTL 缓存（进程内）：推荐流已解析的 detail 直接被详情页复用，进详情不再回源。
+  static final Map<String, ({MediaDetail detail, int exp})> _detailCache = {};
+  static const int detailCacheTtlMs = 2 * 60 * 1000;
+  static const int _detailCacheMax = 32;
+
+  /// 测试/切换线路等需要强制回源时清理。
+  static void clearDetailCache() => _detailCache.clear();
+
+  Future<MediaDetail> detail(String src, String id, {bool refresh = false}) async {
+    final key = '$src|$id';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (!refresh) {
+      final hit = _detailCache[key];
+      if (hit != null && now < hit.exp) {
+        _detailCache.remove(key);
+        _detailCache[key] = hit; // LRU 触达
+        return hit.detail;
+      }
+    }
     final data = await _getJson(
       '/api/s/detail?src=${Uri.encodeQueryComponent(src)}&id=${Uri.encodeQueryComponent(id)}',
       timeout: const Duration(seconds: 40),
     );
     if (data is! Map) throw Exception('详情格式异常');
-    return MediaDetail.fromJson(data.cast<String, dynamic>());
+    final d = MediaDetail.fromJson(data.cast<String, dynamic>());
+    _detailCache.remove(key);
+    _detailCache[key] = (detail: d, exp: DateTime.now().millisecondsSinceEpoch + detailCacheTtlMs);
+    while (_detailCache.length > _detailCacheMax) {
+      _detailCache.remove(_detailCache.keys.first);
+    }
+    return d;
   }
 
   Future<List<SourceDef>> fetchUiSources() async {
@@ -540,8 +564,8 @@ extension MediaHubPlayInfoApi on MediaHubApi {
   /// 1. 同键并发去重（in-flight dedup），预热/详情/播放器不重复发请求；
   /// 2. 非代理且非本地源优先尝试客户端声明式直连解析（减轻 NAS 负载），失败无感回退 NAS；
   /// 3. 缓存有效期跟随服务端 expires_at（留 15s 余量）或规则 ttlSec。
-  Future<PlayInfo> playInfo(String src, String id, {int ep = 1, String? epid, bool forceProxy = false, bool forceDirect = false}) {
-    final key = '$src|$id|$ep|${epid ?? ''}|${forceProxy ? 1 : 0}|${forceDirect ? 1 : 0}';
+  Future<PlayInfo> playInfo(String src, String id, {int ep = 1, String? epid, bool forceProxy = false, bool forceDirect = false, bool forceClient = false}) {
+    final key = '$src|$id|$ep|${epid ?? ''}|${forceProxy ? 1 : 0}|${forceDirect ? 1 : 0}|${forceClient ? 1 : 0}';
     final now = DateTime.now().millisecondsSinceEpoch;
     final hit = _cache[key];
     if (hit != null && now < hit.exp) {
@@ -552,7 +576,7 @@ extension MediaHubPlayInfoApi on MediaHubApi {
     final pending = _inFlight[key];
     if (pending != null) return pending;
 
-    final fut = _resolvePlayInfo(key, src, id, ep: ep, epid: epid, forceProxy: forceProxy, forceDirect: forceDirect);
+    final fut = _resolvePlayInfo(key, src, id, ep: ep, epid: epid, forceProxy: forceProxy, forceDirect: forceDirect, forceClient: forceClient);
     _inFlight[key] = fut;
     fut.whenComplete(() {
       if (identical(_inFlight[key], fut)) _inFlight.remove(key);
@@ -568,15 +592,18 @@ extension MediaHubPlayInfoApi on MediaHubApi {
     String? epid,
     required bool forceProxy,
     required bool forceDirect,
+    bool forceClient = false,
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     final ranked = RouteRanker.instance.rank(
       src: src,
       baseUrl: MediaHubApi.baseUrl,
-      manualPreferred: forceProxy ? MediaLoadPath.proxy : (forceDirect ? MediaLoadPath.direct : null),
+      manualPreferred: forceProxy ? MediaLoadPath.proxy : (forceDirect ? MediaLoadPath.direct : (forceClient ? MediaLoadPath.client : null)),
     );
-    // 1. 按当前网络（LAN vs Tailscale/IPv6 WAN）动态排序：端侧排在前面时先客户端直连解析
-    if (!forceProxy && ranked.contains(MediaLoadPath.client) && ranked.indexOf(MediaLoadPath.client) <= ranked.indexOf(MediaLoadPath.direct)) {
+    // 1. 按当前网络（LAN vs Tailscale/IPv6 WAN）动态排序：端侧排在前面时先客户端直连解析；
+    //    手动选择「客户端直连」时强制只走端侧解析，不支持就报错让调用方回退。
+    final tryClient = forceClient || (!forceProxy && ranked.contains(MediaLoadPath.client) && ranked.indexOf(MediaLoadPath.client) <= ranked.indexOf(MediaLoadPath.direct));
+    if (tryClient) {
       await ClientResolver.instance.ensureLoaded(() async {
         final r = await MediaHubApi.instance._getJson('/v4/client-rules', timeout: const Duration(seconds: 6));
         return r is Map ? r.cast<String, dynamic>() : null;
@@ -591,6 +618,9 @@ extension MediaHubPlayInfoApi on MediaHubApi {
         return info;
       }
       RouteRanker.instance.noteOutcome(src, MediaLoadPath.client, ok: false, ms: cost);
+      if (forceClient) {
+        throw StateError('该源暂不支持客户端直连解析');
+      }
     }
     // 2. 回退 NAS 后端解析
     try {
@@ -736,6 +766,25 @@ extension MediaHubManageApi on MediaHubApi {
       );
       final raw = d is List ? d : (d is Map && d['items'] is List ? d['items'] as List : const []);
       return raw.whereType<Map>().map((e) => MediaItem.fromJson(e.cast<String, dynamic>())).toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 本地 AV 库相似推荐（同演员优先，不足补同标签）；/api/s/related 不覆盖 av。
+  Future<List<MediaItem>> avRelated(String id, {int limit = 12}) async {
+    try {
+      final d = await MediaHubApi.instance._getJson(
+        '/api/av/related?id=${Uri.encodeQueryComponent(id)}',
+        timeout: const Duration(seconds: 20),
+      );
+      final raw = d is Map && d['items'] is List ? d['items'] as List : const [];
+      return raw
+          .whereType<Map>()
+          .map((e) => MediaItem.fromJson({...e.cast<String, dynamic>(), 'src': 'av'}))
+          .where((e) => e.id.isNotEmpty)
+          .take(limit)
+          .toList();
     } catch (_) {
       return const [];
     }

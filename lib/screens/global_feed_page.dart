@@ -23,15 +23,19 @@ import 'player_page.dart';
 class GlobalFeedPage extends StatefulWidget {
   final VoidCallback? onOpenSources;
   final VoidCallback? onSearch;
+  /// 当前是否处于可见底栏 tab（IndexedStack 里其它 tab 会保活，需显式暂停）。
+  final bool active;
   /// 预取窗：当前条之后预解析 playInfo 的条数（v4.3）。
   static const int prefetchWindow = 3;
-  const GlobalFeedPage({super.key, this.onOpenSources, this.onSearch});
+  /// 测试注入：替换真实解码控制器（验证切 tab/后台暂停）。
+  static MhVideoController Function(String url, Map<String, String> headers)? debugControllerFactory;
+  const GlobalFeedPage({super.key, this.onOpenSources, this.onSearch, this.active = true});
 
   @override
   State<GlobalFeedPage> createState() => _GlobalFeedPageState();
 }
 
-class _GlobalFeedPageState extends State<GlobalFeedPage> {
+class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObserver {
   final _items = <MediaItem>[];
   final Map<int, MhVideoController> _controllers = {};
   final Set<int> _loading = {};
@@ -49,6 +53,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
   final Map<int, int> _retryCount = {};
   int _prefetchGen = 0;
   bool _wasPlayingBeforePrivacy = false;
+  bool _wasPlayingBeforeHide = false;
   final Map<int, Timer> _noticeTimers = {};
   late final PageController _pageController;
   int _index = 0;
@@ -64,7 +69,53 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
     super.initState();
     _pageController = PageController();
     Privacy.enabled.addListener(_onPrivacyChanged);
+    WidgetsBinding.instance.addObserver(this);
     _load(reset: true);
+  }
+
+  @override
+  void didUpdateWidget(covariant GlobalFeedPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) {
+      if (widget.active) {
+        _resumeForVisible();
+      } else {
+        _pauseForHidden();
+      }
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _resumeForVisible();
+    } else if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _pauseForHidden();
+    }
+  }
+
+  /// 离开推荐流（进详情/全屏/切 tab/进后台）：暂停全部播放，记录原状态以便按需恢复。
+  void _pauseForHidden() {
+    final cur = _controllers[_index];
+    _wasPlayingBeforeHide = cur?.value.isPlaying ?? false;
+    for (final c in _controllers.values) {
+      if (c.value.isPlaying) c.pause();
+    }
+    if (mounted) setState(() {});
+  }
+
+  /// 回到前台且仍在推荐流 tab：恢复原先播放状态。
+  void _resumeForVisible() {
+    if (!mounted || !widget.active) return;
+    if (Privacy.enabled.value) return;
+    final cur = _controllers[_index];
+    if (_wasPlayingBeforeHide && cur != null && cur.value.isInitialized && !cur.value.hasError) {
+      cur.play();
+    }
+    _wasPlayingBeforeHide = false;
+    if (mounted) setState(() {});
   }
 
   void _onPrivacyChanged() {
@@ -168,7 +219,11 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
       final d = await MediaHubApi.instance.detail(it.src, it.id);
       final vid = d.id.isNotEmpty ? d.id : it.id;
       final epNo = d.eps.isNotEmpty && d.eps.first.ep > 0 ? d.eps.first.ep : 1;
-      final info = await MediaHubApi.instance.playInfo(it.src, vid, ep: epNo, forceProxy: forceProxy, forceDirect: forceDirect);
+      final info = await MediaHubApi.instance.playInfo(it.src, vid,
+          ep: epNo,
+          epid: d.lines.isNotEmpty ? d.lines.first['id'] : null,
+          forceProxy: forceProxy,
+          forceDirect: forceDirect);
       final p = _Prepared(it: it, vid: vid, epNo: epNo, info: info);
       if (!mounted) return p;
       (forceProxy ? _preparedProxy : _prepared)[i] = p;
@@ -184,6 +239,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
 
   Future<void> _warmFirstSegment(PlayInfo info) async {
     if (Privacy.enabled.value) return;
+    if (GlobalFeedPage.debugControllerFactory != null) return; // 测试注入时不触网
     // 预热与播放共用同一份代理缓存（LocalHlsProxy 内部按 BANDWIDTH/RESOLUTION 选子清单）
     await LocalHlsProxy.instance.warm(info.url, info.headers);
   }
@@ -204,11 +260,22 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
     unawaited(Future.wait([worker(0), worker(1)]));
   }
 
+  MhVideoController _newController(String url, Map<String, String> headers) {
+    final f = GlobalFeedPage.debugControllerFactory;
+    if (f != null) return f(url, headers);
+    return MhVideoController.networkUrl(Uri.parse(url), httpHeaders: headers);
+  }
+
+  Future<void> _ensureInitialized(MhVideoController c) async {
+    if (c.value.isInitialized) return;
+    await c.initialize();
+  }
+
   Future<({MhVideoController ctrl, bool proxy})> _initPlayback(
     MediaItem it, _Prepared p, {required bool initialProxy, required bool manualDirect}) async {
-    final direct = MhVideoController.networkUrl(Uri.parse(p.info.url), httpHeaders: p.info.headers);
+    final direct = _newController(p.info.url, p.info.headers);
     if (initialProxy || manualDirect) {
-      await direct.initialize();
+      await _ensureInitialized(direct);
       return (ctrl: direct, proxy: initialProxy);
     }
     // v4.2 真正竞速（first-ready wins）：2.5s 后拉起代理候选，先就绪者胜出，立即释放败者避免双音轨
@@ -237,7 +304,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
       }
     }
 
-    unawaited(direct.initialize().then((_) => finish((ctrl: direct, proxy: false))).catchError((e) => fail(e, direct)));
+    unawaited(_ensureInitialized(direct).then((_) => finish((ctrl: direct, proxy: false))).catchError((e) => fail(e, direct)));
 
     timer = Timer(const Duration(milliseconds: 2500), () {
       if (winner.isCompleted || !mounted) return;
@@ -247,8 +314,8 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
         try {
           final pinfo = await MediaHubApi.instance.playInfo(it.src, p.vid, ep: p.epNo, forceProxy: true);
           if (winner.isCompleted) return;
-          c = MhVideoController.networkUrl(Uri.parse(pinfo.url), httpHeaders: pinfo.headers);
-          await c.initialize();
+          c = _newController(pinfo.url, pinfo.headers);
+          await _ensureInitialized(c);
           finish((ctrl: c, proxy: true));
         } catch (e) {
           fail(e, c);
@@ -315,19 +382,19 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
           final t1 = DateTime.now();
           final pinfo = await MediaHubApi.instance.playInfo(it.src, p.vid, ep: p.epNo, forceProxy: true);
           final old = created;
-          final next = MhVideoController.networkUrl(Uri.parse(pinfo.url), httpHeaders: pinfo.headers);
+          final next = _newController(pinfo.url, pinfo.headers);
           try {
             if (old != null) {
               await old.openUrl(pinfo.url, newHeaders: pinfo.headers);
               created = old;
             } else {
-              await next.initialize();
+              await _ensureInitialized(next);
               created = next;
             }
           } catch (_) {
             try { await next.dispose(); } catch (_) {}
-            final retry = MhVideoController.networkUrl(Uri.parse(pinfo.url), httpHeaders: pinfo.headers);
-            await retry.initialize();
+            final retry = _newController(pinfo.url, pinfo.headers);
+            await _ensureInitialized(retry);
             created = retry;
           }
           final active0 = created;
@@ -386,7 +453,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
       }
     }
     if (!mounted || c == null || !c.value.isInitialized) return;
-    if (play && _index == i && !Privacy.enabled.value) {
+    if (play && _index == i && widget.active && !Privacy.enabled.value) {
       await c.play();
       if (mounted) setState(() {});
     }
@@ -492,6 +559,8 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
     final p = _prepared[i] ?? _preparedProxy[i];
     final url = p?.info.url ?? MediaHubApi.playUrl(it.src, it.id);
     final pos = (c != null && c.value.isInitialized) ? c.value.position : Duration.zero;
+    _pauseAllExcept(-1);
+    _wasPlayingBeforeHide = true;
     await Navigator.of(context).push(
       CupertinoPageRoute(
         builder: (_) => PlayerPage(
@@ -508,7 +577,9 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
         ),
       ),
     );
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    _resumeForVisible();
+    setState(() {});
   }
 
   void _pauseAllExcept(int keep) {
@@ -559,15 +630,19 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> {
           tabs: const [TabDef('new', '最新')],
         );
     _controllers[_index]?.pause();
+    _wasPlayingBeforeHide = true;
     Navigator.of(context)
         .push(CupertinoPageRoute(builder: (_) => DetailPage(source: src, item: it)))
         .then((_) {
+      if (!mounted) return;
+      _resumeForVisible();
       if (mounted) _ensure(_index, play: true);
     });
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     Privacy.enabled.removeListener(_onPrivacyChanged);
     for (final i in _controllers.keys) {
       _savePosition(i);

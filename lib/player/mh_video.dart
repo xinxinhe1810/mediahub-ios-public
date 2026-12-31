@@ -380,16 +380,23 @@ class MhVideoController {
   Future<void> play() async {
     if (_fallback != null) {
       await _fallback!.play();
-    } else {
-      await _player?.play();
+    } else if (_player != null) {
+      await _player!.play();
+    } else if (!_disposed) {
+      // 无底层内核（测试/占位控制器）：同步意图状态，便于上层统一判断
+      value.isPlaying = true;
+      _notify();
     }
   }
 
   Future<void> pause() async {
     if (_fallback != null) {
       await _fallback!.pause();
-    } else {
-      await _player?.pause();
+    } else if (_player != null) {
+      await _player!.pause();
+    } else if (!_disposed) {
+      value.isPlaying = false;
+      _notify();
     }
   }
 

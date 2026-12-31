@@ -160,6 +160,11 @@ class MediaDetail {
   /// v4.2 归档状态（state/verified/required/missing/archiveId）；旧接口不返回时为空。
   final Map<String, dynamic> archive;
 
+  /// v4.4 AV 详情：演员 / 片商 / 分类（旧接口/其它源不返回时为空）。
+  final String actor;
+  final String studio;
+  final String cls;
+
   const MediaDetail({
     required this.id,
     required this.title,
@@ -177,6 +182,9 @@ class MediaDetail {
     this.lines = const [],
     this.error = '',
     this.archive = const {},
+    this.actor = '',
+    this.studio = '',
+    this.cls = '',
   });
 
   factory MediaDetail.fromJson(Map<String, dynamic> j) {
@@ -247,6 +255,9 @@ class MediaDetail {
       archive: j['archive'] is Map
           ? (j['archive'] as Map).map((k, v) => MapEntry('$k', v))
           : const {},
+      actor: '${j['actor'] ?? ''}'.trim(),
+      studio: '${j['studio'] ?? ''}'.trim(),
+      cls: '${j['cls'] ?? ''}'.trim(),
     );
   }
 }

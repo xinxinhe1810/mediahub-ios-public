@@ -23,7 +23,7 @@ class RoutePrefs {
     try {
       final sp = await SharedPreferences.getInstance();
       final v = sp.getString('$_videoPrefix$src');
-      final r = (v == 'direct' || v == 'proxy') ? v : null;
+      final r = (v == 'direct' || v == 'proxy' || v == 'client') ? v : null;
       _videoMem[src] = r;
       return r;
     } catch (_) {
@@ -33,7 +33,7 @@ class RoutePrefs {
 
   static Future<void> setManualVideo(String src, String? route) async {
     if (src.isEmpty) return;
-    _videoMem[src] = (route == 'direct' || route == 'proxy') ? route : null;
+    _videoMem[src] = (route == 'direct' || route == 'proxy' || route == 'client') ? route : null;
     try {
       final sp = await SharedPreferences.getInstance();
       if (route == null || route.isEmpty) {

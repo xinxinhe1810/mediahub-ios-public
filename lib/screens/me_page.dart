@@ -6,6 +6,7 @@ import '../data/sources.dart';
 import '../models/models.dart';
 import '../services/image_decode.dart';
 import '../theme/tokens.dart';
+import '../widgets/download_job_row.dart';
 import '../widgets/privacy_eye.dart';
 import 'author_gallery_pages.dart';
 import 'board98_page.dart';
@@ -85,6 +86,24 @@ class _MePageState extends State<MePage> {
       kind: kind,
       sub: sub,
     );
+  }
+
+  /// 我的关注 → 作者聚合页。hjw / 98t / caoliu 走作者聚合页（带上 authorId/name），
+  /// 其它源走通用 sAuthor 聚合（AuthorPage 内部按源选择接口）。
+  void _openFollow(Map<String, dynamic> r) {
+    final src = '${r['src'] ?? ''}';
+    final name = '${r['name'] ?? r['aid'] ?? ''}';
+    final aid = '${r['aid'] ?? ''}';
+    if (src.isEmpty || name.isEmpty) return;
+    final isAuthorSource = src == 'hjw' || src == '98t' || src == 'caoliu';
+    Navigator.of(context).push(CupertinoPageRoute(
+      builder: (_) => AuthorPage(
+        src: src,
+        // 98t 作者页按 uid 拉列表（name 传 uid），展示名服务端会回填
+        name: src == '98t' && aid.isNotEmpty ? aid : name,
+        authorId: isAuthorSource ? aid : '',
+      ),
+    ));
   }
 
   Future<void> _open(Map<String, dynamic> r) async {
@@ -271,13 +290,21 @@ class _MePageState extends State<MePage> {
                               itemBuilder: (_, i) {
                                 final r = _rows[i];
                                 final it = _itemOf(r);
+                                if (_tab == 'download') {
+                                  return DownloadJobRow(
+                                    key: ValueKey('me-job-${r['src']}/${r['vid']}'),
+                                    job: r,
+                                    onChanged: _load,
+                                    onDetail: () => _open(r),
+                                  );
+                                }
                                 final title = _tab == 'follow' ? '${r['name'] ?? r['aid'] ?? ''}' : it.title;
                                 final sub = _tab == 'follow'
                                     ? '${r['src'] == '98t' ? '98 作者' : r['src'] == 'hjw' ? '海角作者' : _srcName('${r['src']}')} · 每天抓最新帖'
                                     : it.sub;
                                 return InkWell(
                                   borderRadius: BorderRadius.circular(14),
-                                  onTap: _tab == 'follow' ? null : () => _open(r),
+                                  onTap: _tab == 'follow' ? () => _openFollow(r) : () => _open(r),
                                   child: Container(
                                     padding: const EdgeInsets.all(13),
                                     decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), border: Border.all(color: AppColors.border)),

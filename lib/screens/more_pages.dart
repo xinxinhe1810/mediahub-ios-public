@@ -5,6 +5,7 @@ import '../api/mediahub_api.dart';
 import '../data/sources.dart';
 import '../models/models.dart';
 import '../theme/tokens.dart';
+import '../widgets/download_job_row.dart';
 import 'detail_page.dart';
 
 void _openRowDetail(BuildContext context, String srcKey, String vid, String title) {
@@ -181,7 +182,6 @@ class JobsPage extends StatefulWidget {
 class _JobsPageState extends State<JobsPage> {
   List<Map<String, dynamic>> _items = const [];
   bool _loading = true;
-  final Set<String> _open = {};
 
   @override
   void initState() {
@@ -195,29 +195,6 @@ class _JobsPageState extends State<JobsPage> {
       if (mounted) setState(() { _items = list; _loading = false; });
     } catch (_) {
       if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  Future<void> _retry(Map<String, dynamic> g) async {
-    try {
-      await MediaHubApi.instance.jobsRetry(src: '${g['src']}', vid: '${g['vid']}');
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已重新排队失败集')));
-      _load();
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('重试失败：$e')));
-    }
-  }
-
-  Future<void> _del(Map<String, dynamic> g) async {
-    final eps = g['eps'] is List ? g['eps'] as List : const [];
-    final ids = eps.whereType<Map>().where((e) => e['status'] == 'done' && e['id'] is num).map((e) => (e['id'] as num).toInt()).toList();
-    if (ids.isEmpty) return;
-    try {
-      await MediaHubApi.instance.jobsDelete(ids);
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已删除 ${ids.length} 集本地文件')));
-      _load();
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('删除失败：$e')));
     }
   }
 
@@ -238,75 +215,11 @@ class _JobsPageState extends State<JobsPage> {
                       separatorBuilder: (_, __) => const SizedBox(height: 8),
                       itemBuilder: (_, i) {
                         final r = _items[i];
-                        final key = '${r['src']}/${r['vid']}';
-                        final done = r['done'] ?? 0, total = r['total'] ?? '?', failed = r['failed'] ?? 0;
-                        final eps = r['eps'] is List ? (r['eps'] as List).whereType<Map>().toList() : const <Map>[];
-                        final open = _open.contains(key);
-                        return Container(
-                          decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), border: Border.all(color: AppColors.border)),
-                          child: Column(
-                            children: [
-                              InkWell(
-                                onTap: () => setState(() { if (open) _open.remove(key); else _open.add(key); }),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(13),
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text('${r['title'] ?? r['vid']}', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, height: 1.35)),
-                                            const SizedBox(height: 5),
-                                            Text('${r['src'] ?? ''} · 完成 $done/$total 集${failed != 0 ? ' · 失败 $failed' : ''}', style: const TextStyle(fontSize: 11, color: AppColors.text2)),
-                                          ],
-                                        ),
-                                      ),
-                                      TextButton(
-                                        onPressed: () => _openRowDetail(context, '${r['src'] ?? ''}', '${r['vid'] ?? ''}', '${r['title'] ?? ''}'),
-                                        child: const Text('详情', style: TextStyle(fontSize: 11)),
-                                      ),
-                                      Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded, color: AppColors.text3),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              if (open) ...[
-                                const Divider(height: 1, color: Color(0xFFF0F4F2)),
-                                for (final e in eps)
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
-                                    child: Row(
-                                      children: [
-                                        Expanded(child: Text('第 ${e['ep'] ?? '?'} 集', style: const TextStyle(fontSize: 11))),
-                                        Text('${e['status'] ?? ''}', style: TextStyle(fontSize: 10, color: e['status'] == 'failed' ? AppColors.danger : AppColors.text3)),
-                                        if (e['status'] == 'failed' && e['id'] is num)
-                                          TextButton(
-                                            onPressed: () async {
-                                              try {
-                                                await MediaHubApi.instance.jobsRetry(ids: [(e['id'] as num).toInt()], force: true);
-                                                _load();
-                                              } catch (_) {}
-                                            },
-                                            child: const Text('重试', style: TextStyle(fontSize: 10)),
-                                          ),
-                                      ],
-                                    ),
-                                  ),
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(10, 2, 10, 8),
-                                  child: Row(
-                                    children: [
-                                      if ((failed as num) > 0)
-                                        TextButton(onPressed: () => _retry(r), child: const Text('重试失败集', style: TextStyle(fontSize: 11))),
-                                      if ((done as num) > 0)
-                                        TextButton(onPressed: () => _del(r), child: const Text('删除本地文件', style: TextStyle(fontSize: 11, color: AppColors.danger))),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
+                        return DownloadJobRow(
+                          key: ValueKey('job-${r['src']}/${r['vid']}'),
+                          job: r,
+                          onChanged: _load,
+                          onDetail: () => _openRowDetail(context, '${r['src'] ?? ''}', '${r['vid'] ?? ''}', '${r['title'] ?? ''}'),
                         );
                       },
                     ),

@@ -485,7 +485,7 @@ class _AggListPageState extends State<AggListPage> {
                                       padding: const EdgeInsets.fromLTRB(14, 12, 14, 32),
                                       itemCount: shown.length + (_loadingMore ? 1 : 0),
                                       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                                        crossAxisCount: isImage ? 3 : 2,
+                                        crossAxisCount: 2,
                                         mainAxisSpacing: isImage ? 10 : 14,
                                         crossAxisSpacing: isImage ? 8 : 12,
                                         childAspectRatio: isImage ? (3 / 4) / 1.42 : (16 / 9) / 1.68,

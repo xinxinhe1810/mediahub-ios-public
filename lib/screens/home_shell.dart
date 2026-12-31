@@ -127,7 +127,7 @@ class _HomeShellState extends State<HomeShell> {
       body: IndexedStack(
         index: _tab,
         children: [
-          GlobalFeedPage(onOpenSources: _pickSource, onSearch: _openSearch),
+          GlobalFeedPage(onOpenSources: _pickSource, onSearch: _openSearch, active: _tab == 0),
           AggListPage(kind: 'videos', onOpenSources: _pickSource, onSearch: _openSearch),
           AggListPage(kind: 'images', onOpenSources: _pickSource, onSearch: _openSearch),
           AggListPage(kind: 'posts', onOpenSources: _pickSource, onSearch: _openSearch),
