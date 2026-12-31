@@ -3,41 +3,41 @@ import 'package:flutter/material.dart';
 /// MediaHub v4.2 双主题状态（默认深空 #101114，可实时切换雾白 #FAFAFD）
 class AppThemeMode {
   AppThemeMode._();
-  static final ValueNotifier<ThemeMode> notifier = ValueNotifier<ThemeMode>(ThemeMode.dark);
-  static bool get isDark => notifier.value != ThemeMode.light;
+  static final ValueNotifier<ThemeMode> notifier = ValueNotifier<ThemeMode>(ThemeMode.light);
+  static bool get isDark => notifier.value == ThemeMode.dark;
   static void toggle() {
     notifier.value = isDark ? ThemeMode.light : ThemeMode.dark;
   }
 }
 
 class AppColors {
-  // v4.2 默认深空暗色基准，兼容现有静态引用
-  static const brand = Color(0xFF68DCCA);
-  static const brand600 = Color(0xFF4FC7B4);
-  static const brand400 = Color(0xFF8CE8DB);
-  static const brand100 = Color(0xFF193A39);
-  static const brand50 = Color(0xFF152B2A);
-  static const accent = Color(0xFF68DCCA);
-  static const accentSoft = Color(0xFF193A39);
-  static const bg = Color(0xFF101114);
-  static const surface = Color(0xFF202126);
-  static const surface2 = Color(0xFF26272D);
-  static const border = Color(0xFF2B2C33);
-  static const text = Color(0xFFF6F7FB);
-  static const text2 = Color(0xFFA6A9B2);
-  static const text3 = Color(0xFF7E828E);
-  static const danger = Color(0xFFFF8D94);
-  static const success = Color(0xFF68DCCA);
-  static const info = Color(0xFFA0C9FF);
+  // 原版浅色基准（旧页面大量硬编码 Colors.white 卡片 + AppColors.text*，暗色 token 会让字看不见）
+  static const brand = Color(0xFF0F7169);
+  static const brand600 = Color(0xFF0B5B55);
+  static const brand400 = Color(0xFF3DA79D);
+  static const brand100 = Color(0xFFCDEDE9);
+  static const brand50 = Color(0xFFEAF7F5);
+  static const accent = Color(0xFFE8A04A);
+  static const accentSoft = Color(0xFFFFF5E8);
+  static const bg = Color(0xFFF5F7F6);
+  static const surface = Colors.white;
+  static const surface2 = Color(0xFFEDF2F0);
+  static const border = Color(0xFFDDE5E2);
+  static const text = Color(0xFF12201C);
+  static const text2 = Color(0xFF556661);
+  static const text3 = Color(0xFF5F716C);
+  static const danger = Color(0xFFC2483F);
+  static const success = Color(0xFF1F7A52);
+  static const info = Color(0xFF4C7DF0);
 
-  // 雾白浅色 Token
-  static const lightBg = Color(0xFFFAFAFD);
-  static const lightSurface = Color(0xFFFFFFFF);
-  static const lightSurface2 = Color(0xFFEEEEF4);
-  static const lightText = Color(0xFF14151B);
-  static const lightText2 = Color(0xFF666975);
-  static const lightAccent = Color(0xFF145BC0);
-  static const lightDanger = Color(0xFFBC293F);
+  // 兼容别名（主题切换保留但默认浅色）
+  static const lightBg = bg;
+  static const lightSurface = surface;
+  static const lightSurface2 = surface2;
+  static const lightText = text;
+  static const lightText2 = text2;
+  static const lightAccent = brand;
+  static const lightDanger = danger;
 }
 
 class AppRadius {

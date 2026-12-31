@@ -36,16 +36,15 @@ class MediaHubApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<ThemeMode>(
-      valueListenable: AppThemeMode.notifier,
-      builder: (_, mode, __) {
-        final dark = mode != ThemeMode.light;
+    return Builder(
+      builder: (_) {
+        const dark = false; // 旧页面硬编码浅色卡片，强制浅色主题保证对比度
         return MaterialApp(
           title: 'MediaHub',
           debugShowCheckedModeBanner: false,
-          themeMode: mode,
+          themeMode: ThemeMode.light,
           theme: buildAppTheme(dark: false),
-          darkTheme: buildAppTheme(dark: true),
+          darkTheme: buildAppTheme(dark: false),
           home: const HomeShell(),
           builder: (context, child) {
             return CupertinoTheme(
