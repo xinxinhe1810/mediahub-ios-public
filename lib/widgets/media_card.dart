@@ -7,6 +7,8 @@ import '../models/models.dart';
 import '../services/ui_layout.dart';
 import '../state/privacy.dart';
 import '../theme/tokens.dart';
+import '../screens/kind_items_page.dart';
+import 'dir_card.dart';
 import 'route_image.dart';
 
 class BadgePill extends StatelessWidget {
@@ -82,7 +84,16 @@ class MediaCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final img = MediaHubApi.imageUrl(item.cover);
+    // v5.1: 目录条目（id t:/a:）渲染为文字分类卡，不使用封面，点击进入该源分类列表。
+    if (isDirItem(item)) {
+      return DirectoryCard(
+        key: ValueKey('dir-card-${item.id}'),
+        title: item.title,
+        desc: item.desc,
+        onTap: () => openDirectoryEntry(context, src.isNotEmpty ? src : item.src, item),
+      );
+    }
+    final img = MediaHubApi.coverUrl(src.isNotEmpty ? src : item.src, item);
     final badges = item.badges;
     final card = _buildCard(img, badges);
     return ValueListenableBuilder<bool>(

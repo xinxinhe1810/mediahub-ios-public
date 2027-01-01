@@ -178,7 +178,7 @@ class _HistoryPageState extends State<HistoryPage> {
   }
 
   Widget _card(HistoryItem it) {
-    final cover = MediaHubApi.imageUrl(it.cover);
+    final cover = MediaHubApi.coverUrl(it.src, {'cover': it.cover, 'id': it.id});
     final epLabel = it.epProgressLabel;
     final sub = [_srcName(it.src), if (epLabel.isNotEmpty) epLabel].join(' · ');
     final timeText = formatHistoryTime(it.ts, now: widget.clock?.call());

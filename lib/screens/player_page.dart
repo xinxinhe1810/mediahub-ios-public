@@ -1229,7 +1229,7 @@ class _PlayerPageState extends State<PlayerPage> {
             // 播放画面
             Center(
               child: _resolving
-                  ? _loadingSkeleton()
+                  ? _loadingSkeleton(resolving: true)
                   : _error
                       ? Column(
                           mainAxisSize: MainAxisSize.min,
@@ -1250,7 +1250,7 @@ class _PlayerPageState extends State<PlayerPage> {
                           ],
                         )
                       : !_ready
-                          ? _loadingSkeleton()
+                          ? _loadingSkeleton(resolving: false)
                           : PrivacyVideo(
                               child: AspectRatio(
                                 aspectRatio: v.aspectRatio > 0 ? v.aspectRatio : 16 / 9,
@@ -1732,7 +1732,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
   /// 加载/缓冲态封面兜底：模糊封面 + 半透明遮罩；无封面时退回深色底。
   Widget _coverBackdrop(String cover, {required Color tint}) {
-    final u = cover.trim().isEmpty ? '' : MediaHubApi.imageUrl(cover.trim());
+    final u = cover.trim().isEmpty ? '' : MediaHubApi.coverUrl(widget.src, {'cover': cover.trim(), 'id': widget.id});
     if (u.isEmpty) {
       return ColoredBox(color: tint);
     }
@@ -1752,7 +1752,7 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  Widget _loadingSkeleton() {
+  Widget _loadingSkeleton({bool resolving = false}) {
     final cover = _coverForEpisode(_episodeAt(_curEp));
     return Stack(
       key: const ValueKey('player-resolving'),
@@ -1775,7 +1775,11 @@ class _PlayerPageState extends State<PlayerPage> {
                 ),
               ),
               const SizedBox(height: 6),
-              const Text('正在解析播放线路…', style: TextStyle(color: Colors.white38, fontSize: 11)),
+              // v5.1: 两态分离 —— 只有等 playInfo 请求时才显示「正在解析播放线路…」；
+              // URL 已有、只是创建控制器/加载首片时显示「正在加载视频…」。
+              Text(resolving ? '正在解析播放线路…' : '正在加载视频…',
+                  key: ValueKey(resolving ? 'player-loading-resolve' : 'player-loading-video'),
+                  style: const TextStyle(color: Colors.white38, fontSize: 11)),
             ],
           ),
         ),

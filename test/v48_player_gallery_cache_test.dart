@@ -283,7 +283,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 20));
         expect(find.byKey(const ValueKey('player-resolving')), findsOneWidget);
-        expect(coverImage(MediaHubApi.imageUrl(cover)), findsOneWidget);
+        expect(coverImage(MediaHubApi.coverUrl('cpt', const {'cover': cover, 'id': 'slug'})), findsOneWidget);
         expect(find.byType(CupertinoActivityIndicator), findsWidgets);
 
         gate.complete();
@@ -291,7 +291,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 300));
         await tester.pump(const Duration(milliseconds: 300));
         expect(find.byKey(const ValueKey('player-resolving')), findsNothing);
-        expect(coverImage(MediaHubApi.imageUrl(cover)), findsNothing, reason: '起播后隐藏封面兜底');
+        expect(coverImage(MediaHubApi.coverUrl('cpt', const {'cover': cover, 'id': 'slug'})), findsNothing, reason: '起播后隐藏封面兜底');
       }, () => client);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 3));
@@ -337,7 +337,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 30));
         expect(find.byKey(const ValueKey('player-ep-loading')), findsOneWidget);
-        expect(coverImage(MediaHubApi.imageUrl(ep2Cover)), findsOneWidget);
+        expect(coverImage(MediaHubApi.coverUrl('cpt', const {'cover': ep2Cover, 'id': '1'})), findsOneWidget);
         gate.complete();
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));

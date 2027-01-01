@@ -59,7 +59,13 @@ class _TagsPageState extends State<TagsPage> {
                     final t = _tags[i];
                     final tag = '${t['tag'] ?? ''}';
                     final count = t['count'] ?? 0;
-                    final cover = MediaHubApi.thumbUrl('${t['cover'] ?? ''}', w: 200);
+                    final sample = t['sample'] is Map ? (t['sample'] as Map) : const {};
+                    final tagSrc = '${sample['src'] ?? widget.src ?? ''}';
+                    final cover = MediaHubApi.coverUrl(
+                      tagSrc,
+                      {'cover': '${t['cover'] ?? ''}', 'id': '${sample['id'] ?? ''}'},
+                      w: 200,
+                    );
                     return InkWell(
                       borderRadius: BorderRadius.circular(12),
                       onTap: () => Navigator.of(context).push(CupertinoPageRoute(
@@ -83,7 +89,7 @@ class _TagsPageState extends State<TagsPage> {
                                       PrivacyBlur(
                                         sigma: 8,
                                         child: RouteImage(
-                                          src: '${(t['sample'] is Map ? (t['sample'] as Map)['src'] : null) ?? widget.src ?? ''}',
+                                          src: tagSrc,
                                           url: cover,
                                           fit: BoxFit.cover,
                                           errorWidget: const SizedBox.shrink(),

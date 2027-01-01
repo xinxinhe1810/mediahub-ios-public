@@ -313,6 +313,12 @@ class MediaDetail {
         ));
       }
     }
+    // 部分源（如 tx 糖心）详情只给 m3u8/local、不给 eps：只要可播放且确有播放地址，
+    // 就构造默认单集 ep=1（播放/选集/连播都按 ep=1 走），否则选集区为空、播放器切集失效。
+    final hasPlayAddr = '${j['m3u8'] ?? ''}'.trim().isNotEmpty || j['local'] == true;
+    if (eps.isEmpty && j['playable'] != false && hasPlayAddr) {
+      eps.add(const Episode(id: '1', ep: 1, title: '第 1 集'));
+    }
     final rel = <MediaItem>[];
     if (j['related'] is List) {
       for (final e in (j['related'] as List)) {

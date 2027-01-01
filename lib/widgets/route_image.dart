@@ -7,6 +7,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../api/mediahub_api.dart';
 import '../theme/tokens.dart';
 import '../player/webview_image_resolver.dart';
+import '../services/disk_image_cache.dart';
 import '../services/image_decode.dart';
 import '../services/route_prefs.dart';
 import 'disk_image.dart';
@@ -45,8 +46,10 @@ class _RouteImageState extends State<RouteImage> {
   bool _webSlotHeld = false;
   int _resolveSeq = 0;
   int _webAttempt = 0;
+  int _decodeRetry = 0;
   DateTime? _t0;
   bool _reported = false;
+  bool _errReported = false;
 
   @override
   void initState() {
@@ -71,6 +74,8 @@ class _RouteImageState extends State<RouteImage> {
       _failed = false;
       _loaded = false;
       _reported = false;
+      _errReported = false;
+      _decodeRetry = 0;
       _t0 = null;
       _slowTimer?.cancel();
       _route = MediaHubApi.localImageRoute(_cur);
@@ -147,8 +152,10 @@ class _RouteImageState extends State<RouteImage> {
       _route = MediaHubApi.localImageRoute(_cur);
       _loaded = false;
       _failed = false;
+      _decodeRetry = 0;
       _t0 = null;
       _reported = false;
+      _errReported = false;
     });
     if (_route.isEmpty) _resolveRoute();
   }
@@ -170,8 +177,10 @@ class _RouteImageState extends State<RouteImage> {
       if (next.isNotEmpty) _cur = next;
       _loaded = false;
       _failed = false;
+      _decodeRetry = 0;
       _t0 = DateTime.now();
       _reported = false;
+      _errReported = false;
     });
     _slowTimer?.cancel();
     _scheduleDirectTimeout();
@@ -199,8 +208,10 @@ class _RouteImageState extends State<RouteImage> {
         _route = 'proxy';
         _failed = false;
         _loaded = false;
+        _decodeRetry = 0;
         _t0 = DateTime.now();
         _reported = false;
+        _errReported = false;
       });
     }
   }
@@ -272,6 +283,19 @@ class _RouteImageState extends State<RouteImage> {
     );
   }
 
+  /// 图片最终失败：匿名上报一次（只含 src/route/status/kind/url，不带用户/设备信息）。
+  void _reportImgErr(String status) {
+    if (_errReported) return;
+    _errReported = true;
+    final url = _cur.isNotEmpty ? _cur : MediaHubApi.imageUrl(widget.url);
+    unawaited(MediaHubApi.instance.imgErrorReport(
+      src: widget.src,
+      route: _route.isEmpty ? 'proxy' : _route,
+      status: status,
+      url: url,
+    ));
+  }
+
   void _onError() {
     _report(false);
     if (_route == 'direct') {
@@ -282,13 +306,34 @@ class _RouteImageState extends State<RouteImage> {
     }
     if (_route == 'local') {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) setState(() => _failed = true);
+        if (mounted) {
+          setState(() => _failed = true);
+          _reportImgErr('decode');
+        }
       });
       return;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && !_failed) _startWebView();
     });
+  }
+
+  /// 解码失败自愈：删掉该 (src,url,w) 缓存文件并自动绕过磁盘重试一次；仍失败再走原有路由/WebView 兜底。
+  void _onDecodeError(int? cw) {
+    if (_decodeRetry == 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        await DiskImageCache.delete(widget.src, _cur, w: cw);
+        if (!mounted) return;
+        setState(() {
+          _decodeRetry = 1;
+          _loaded = false;
+          _failed = false;
+        });
+      });
+      return;
+    }
+    _onError();
   }
 
   static int _activeWebViews = 0;
@@ -309,11 +354,13 @@ class _RouteImageState extends State<RouteImage> {
     if (!allowed || !mounted) {
       _webBusy = false;
       if (mounted) setState(() { _failed = true; if (_route == 'webview') _route = 'proxy'; });
+      _reportImgErr('webview_denied');
       return;
     }
     if (_activeWebViews >= 1) {
       _webBusy = false;
       if (mounted) setState(() { _failed = true; if (_route == 'webview') _route = 'proxy'; });
+      _reportImgErr('webview_busy');
       return;
     }
     _activeWebViews++;
@@ -370,6 +417,7 @@ class _RouteImageState extends State<RouteImage> {
       _route = 'proxy';
       _failed = true;
       _releaseWebSlot();
+      _reportImgErr('webview_error');
     }
   }
 
@@ -385,6 +433,8 @@ class _RouteImageState extends State<RouteImage> {
       _webBusy = false;
       _failed = true;
     });
+    // WebView 兜底也失败 = 最终失败，上报一次
+    if (!_loaded && _failed) _reportImgErr('webview');
   }
 
   String get _routeTagText => _route == 'local' ? '本地' : (_route == 'direct' ? '直连' : 'CDN');
@@ -449,8 +499,12 @@ class _RouteImageState extends State<RouteImage> {
                 : null);
         return Image(
           // v4.3: 优先读磁盘 LRU 图片缓存（cacheDir/mh_img），miss 再下载并落盘
-          image: ResizeImage(DiskImage(src: widget.src, url: _cur, cacheWidth: cw), width: cw, policy: ResizeImagePolicy.fit),
-          key: ValueKey(_cur),
+          image: ResizeImage(
+            DiskImage(src: widget.src, url: _cur, cacheWidth: cw, retry: _decodeRetry),
+            width: cw,
+            policy: ResizeImagePolicy.fit,
+          ),
+          key: ValueKey('$_cur#$_decodeRetry'),
           fit: widget.fit,
           gaplessPlayback: true,
       frameBuilder: (_, child, frame, wasSync) {
@@ -467,7 +521,7 @@ class _RouteImageState extends State<RouteImage> {
         return _skeleton();
       },
       errorBuilder: (_, __, ___) {
-        _onError();
+        _onDecodeError(cw);
         return _skeleton();
       },
         );

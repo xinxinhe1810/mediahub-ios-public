@@ -57,7 +57,7 @@ void main() {
 
   group('v5.0 布局服务端下发', () {
     test('内置默认值与后端默认同值', () {
-      expect(UiLayout.defaults.videoColumns, 1);
+      expect(UiLayout.defaults.videoColumns, 2);
       expect(UiLayout.defaults.galleryColumns, 2);
       expect(UiLayout.defaults.postColumns, 2);
       expect(UiLayout.defaults.showScore, true);
@@ -150,7 +150,7 @@ void main() {
         await UiLayout.ensureFresh();
       }, () => client);
       expect(UiLayout.current.postColumns, 2);
-      expect(UiLayout.current.videoColumns, 1);
+      expect(UiLayout.current.videoColumns, 2);
     });
   });
 

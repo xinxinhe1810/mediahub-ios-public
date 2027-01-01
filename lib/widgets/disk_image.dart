@@ -12,8 +12,16 @@ class DiskImage extends ImageProvider<DiskImage> {
   final String url;
   final int? cacheWidth;
   final ImageDecoderCallback? decoderOverride;
+  /// 解码失败自动重试代数：参与缓存 key，>0 时绕过磁盘缓存重新下载。
+  final int retry;
 
-  const DiskImage({required this.src, required this.url, this.cacheWidth, this.decoderOverride});
+  const DiskImage({
+    required this.src,
+    required this.url,
+    this.cacheWidth,
+    this.decoderOverride,
+    this.retry = 0,
+  });
 
   @override
   Future<DiskImage> obtainKey(ImageConfiguration configuration) {
@@ -30,7 +38,8 @@ class DiskImage extends ImageProvider<DiskImage> {
   }
 
   Future<ui.Codec> _loadAsync(DiskImage key, ImageDecoderCallback decode) async {
-    final bytes = await DiskImageCache.getOrFetch(key.src, key.url, w: key.cacheWidth);
+    final bytes = await DiskImageCache.getOrFetch(key.src, key.url,
+        w: key.cacheWidth, bypassCache: key.retry > 0);
     if (bytes == null || bytes.isEmpty) {
       throw StateError('DiskImage: failed to load ${key.url}');
     }
@@ -42,8 +51,12 @@ class DiskImage extends ImageProvider<DiskImage> {
 
   @override
   bool operator ==(Object other) =>
-      other is DiskImage && other.src == src && other.url == url && other.cacheWidth == cacheWidth;
+      other is DiskImage &&
+      other.src == src &&
+      other.url == url &&
+      other.cacheWidth == cacheWidth &&
+      other.retry == retry;
 
   @override
-  int get hashCode => Object.hash(src, url, cacheWidth);
+  int get hashCode => Object.hash(src, url, cacheWidth, retry);
 }

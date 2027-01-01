@@ -2,9 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../services/source_cats.dart';
 import '../theme/tokens.dart';
+import 'cat_bar.dart';
 
-/// 列表页二级分类条（v4.3）：顶部可见已选状态，可多选/单选，支持清空；
-/// 点「筛选」打开底部面板全量勾选。
+/// 列表页二级分类条（v5.1）：与顶部一级分类条共用 CatBar 胶囊样式；
+/// 不再显示「二级分类」文字，右侧筛选按钮仅 tune 图标 + 已选角标。
 class SourceCatBar extends StatelessWidget {
   final List<SourceCat> cats;
   final Set<String> selected;
@@ -105,93 +106,15 @@ class SourceCatBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (cats.isEmpty) return const SizedBox.shrink();
-    return SizedBox(
-      height: 38,
-      child: Row(
-        children: [
-          const Padding(
-            padding: EdgeInsets.only(left: 16, right: 6),
-            child: Text('二级分类', style: TextStyle(fontSize: 10, color: AppColors.text3, fontWeight: FontWeight.w600)),
-          ),
-          Expanded(
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              children: [
-                for (final c in cats)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: InkWell(
-                      key: ValueKey('cat-chip-${c.name}'),
-                      borderRadius: BorderRadius.circular(999),
-                      onTap: () => _toggle(selected, c.name, onChanged),
-                      child: Container(
-                        alignment: Alignment.center,
-                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: selected.contains(c.name) ? AppColors.brand : Colors.white,
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: selected.contains(c.name) ? AppColors.brand : AppColors.border),
-                        ),
-                        child: Text(
-                          selected.contains(c.name) ? '${c.name} ✓' : c.name,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: selected.contains(c.name) ? Colors.white : AppColors.text2,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                if (selected.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: InkWell(
-                      key: const ValueKey('cat-clear'),
-                      borderRadius: BorderRadius.circular(999),
-                      onTap: () => onChanged(<String>{}),
-                      child: Container(
-                        alignment: Alignment.center,
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: AppColors.surface2,
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: AppColors.border),
-                        ),
-                        child: const Text('清空 ✕', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.text2)),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          InkWell(
-            key: const ValueKey('cat-filter-btn'),
-            onTap: () => _openFilterSheet(context),
-            borderRadius: BorderRadius.circular(999),
-            child: Container(
-              margin: const EdgeInsets.only(left: 6, right: 12),
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-              decoration: BoxDecoration(
-                color: selected.isEmpty ? AppColors.surface2 : AppColors.brand50,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: selected.isEmpty ? AppColors.border : AppColors.brand),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.tune_rounded, size: 14, color: selected.isEmpty ? AppColors.text2 : AppColors.brand),
-                  const SizedBox(width: 4),
-                  Text(
-                    selected.isEmpty ? '筛选' : '已选 ${selected.length}',
-                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: selected.isEmpty ? AppColors.text2 : AppColors.brand),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
+    return CatBar(
+      keyPrefix: 'cat-chip',
+      items: [
+        for (final c in cats) CatBarItem(c.name, c.name, selected: selected.contains(c.name)),
+      ],
+      onSelect: (name) => _toggle(selected, name, onChanged),
+      selectedCount: selected.length,
+      onFilter: () => _openFilterSheet(context),
+      onClear: selected.isEmpty ? null : () => onChanged(<String>{}),
     );
   }
 }

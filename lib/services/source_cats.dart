@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../api/mediahub_api.dart';
+import '../models/local_dir.dart';
 
 /// 列表页二级分类（v4.3）：来自后端导航配置 cats 或源站分类接口（AV 演员/片商/风格、糖心 标签/演员）。
 class SourceCat {
@@ -74,16 +75,51 @@ class SourceCats {
     }
   }
 
-  /// 拉取当前源/当前 tab 的二级分类；无则返回空（保持默认列表行为）。
-  static Future<List<SourceCat>> fetch(String src, String kind) async {
-    if (src.isEmpty) return const [];
-    // 1) 后端导航配置里的 cats 覆盖（顺序 + 隐藏）
+  /// 拉取 /api/nav/config，返回该源/kind 的 cats 顺序与隐藏集合（本地源也复用同一规则）。
+  static Future<({List<String> order, Set<String> hidden})> navCats(String src, String kind) async {
     final navCfg = await _get('/api/nav/config');
     final navMap = navCfg == null
         ? const <String, dynamic>{}
         : (navCfg['config'] is Map ? (navCfg['config'] as Map).cast<String, dynamic>() : const <String, dynamic>{});
-    final navOrder = parseNavCats(navMap, src, kind);
-    final navHidden = parseNavHidden(navMap, src, kind);
+    return (
+      order: parseNavCats(navMap, src, kind),
+      hidden: parseNavHidden(navMap, src, kind),
+    );
+  }
+
+  /// 本地短片目录按 nav 配置 cats 顺序/隐藏（按 cat 或去掉 av/ 前缀或 name 匹配）。
+  static List<LocalDir> applyNavDirs(List<LocalDir> dirs, List<String> order, Set<String> hidden) {
+    if (dirs.isEmpty || (order.isEmpty && hidden.isEmpty)) return dirs;
+    List<String> keysOf(LocalDir d) => [
+          d.cat,
+          d.cat.replaceFirst('av/', ''),
+          d.name,
+        ].where((e) => e.trim().isNotEmpty).toList();
+    bool isHidden(LocalDir d) => keysOf(d).any(hidden.contains);
+    int rank(LocalDir d) {
+      final keys = keysOf(d);
+      for (var i = 0; i < order.length; i++) {
+        if (keys.contains(order[i])) return i;
+      }
+      return 999;
+    }
+
+    final kept = dirs.where((d) => !isHidden(d)).toList();
+    final indexed = kept.asMap().entries.toList();
+    indexed.sort((a, b) {
+      final r = rank(a.value).compareTo(rank(b.value));
+      return r != 0 ? r : a.key.compareTo(b.key);
+    });
+    return [for (final e in indexed) e.value];
+  }
+
+  /// 拉取当前源/当前 tab 的二级分类；无则返回空（保持默认列表行为）。
+  static Future<List<SourceCat>> fetch(String src, String kind) async {
+    if (src.isEmpty) return const [];
+    // 1) 后端导航配置里的 cats 覆盖（顺序 + 隐藏）
+    final navCfg = await navCats(src, kind);
+    final navOrder = navCfg.order;
+    final navHidden = navCfg.hidden;
 
     List<SourceCat> rows = const [];
     if (src == 'tx') {

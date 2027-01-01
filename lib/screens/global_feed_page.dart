@@ -953,7 +953,7 @@ class _FeedSlide extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final img = MediaHubApi.imageUrl(item.cover);
+    final img = MediaHubApi.coverUrl(item.src.isNotEmpty ? item.src : 'rec', item);
     final c = controller;
     final ready = c != null && c.value.isInitialized && !c.value.hasError;
     final playing = ready && c.value.isPlaying;

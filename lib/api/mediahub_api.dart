@@ -32,9 +32,9 @@ class MediaHubApi {
   static String proxyImageUrl(String u) {
     final s = u.trim();
     if (s.isEmpty) return '';
-    if (localImageRoute(s).isNotEmpty) return s;
+    if (localImageRoute(s).isNotEmpty) return imageUrl(s);
     if (s.contains('/api/s/img?') || s.contains('/api/plugins/img?') || s.contains('/api/av/img?') || s.contains('/api/tx/cover?') || s.contains('/api/98t/')) {
-      return s;
+      return imageUrl(s);
     }
     final full = imageUrl(s);
     return '$_base/api/s/img?u=${Uri.encodeQueryComponent(full)}';
@@ -50,6 +50,73 @@ class MediaHubApi {
     }
     return full;
   }
+
+  /// 封面地址统一规则（对齐 Web src/api.js coverUrl）：
+  /// /app/ 旧路径当空；tx/dy 按 id 现取；占位图当空（hjw 用本地首图）；内网绝对 /api/ 剥成站内路径；
+  /// /api/s/img 或 /api/img 缺 w 时补缩略宽度；av/local/gal 直接返回；其余外链包 /api/img 代理。
+  static String coverUrl(String src, dynamic item, {int w = 400}) {
+    final width = w > 0 ? w : 400;
+    String coverRaw = '';
+    String idRaw = '';
+    if (item is MediaItem) {
+      coverRaw = item.cover;
+      idRaw = item.id;
+    } else if (item is Map) {
+      coverRaw = '${item['cover'] ?? ''}';
+      idRaw = '${item['id'] ?? ''}';
+    }
+    var c = coverRaw.trim();
+    final id = idRaw.trim();
+    if (c.startsWith('/app/')) c = '';
+    if (src == 'tx' && id.isNotEmpty) {
+      return imageUrl('/api/tx/cover?id=${Uri.encodeComponent(id)}&w=$width');
+    }
+    if (src == 'dy' && id.isNotEmpty) {
+      return imageUrl('/api/dy/cover?id=${Uri.encodeComponent(id)}');
+    }
+    if (RegExp(r'social-default\.jpg|/static/placeholder\.svg', caseSensitive: false).hasMatch(c)) {
+      c = '';
+    }
+    if (c.isEmpty && src == 'hjw' && id.isNotEmpty) {
+      return imageUrl('/api/hjw/limg?id=${Uri.encodeComponent(id)}&i=0');
+    }
+    if (c.isEmpty) return '';
+    final lower = c.toLowerCase();
+    if (lower.startsWith('http://') || lower.startsWith('https://')) {
+      try {
+        final u = Uri.parse(c);
+        if (u.path.startsWith('/api/')) {
+          c = '${u.path}${u.hasQuery ? '?${u.query}' : ''}';
+        }
+      } catch (_) {}
+    }
+    if (c.startsWith('/')) {
+      var out = c;
+      if ((out.startsWith('/api/s/img') || out.startsWith('/api/img')) && !RegExp(r'[?&]w=').hasMatch(out)) {
+        out += '${out.contains('?') ? '&' : '?'}w=$width';
+      }
+      return imageUrl(out);
+    }
+    if (src == 'av' || src == 'local' || src == 'gal') return imageUrl(c);
+    return '$_base/api/img?src=${Uri.encodeQueryComponent(src)}&u=${Uri.encodeQueryComponent(c)}&w=$width';
+  }
+
+  /// 同步查询内存 playInfo 缓存（与 playInfo key 规则完全一致，不触发网络/磁盘刷新）。
+  static PlayInfo? cachedPlayInfo(
+    String src,
+    String id, {
+    int ep = 1,
+    String? epid,
+    bool forceProxy = false,
+    bool forceDirect = false,
+    bool forceClient = false,
+  }) =>
+      MediaHubPlayInfoApi.cachedPlayInfo(src, id,
+          ep: ep,
+          epid: epid,
+          forceProxy: forceProxy,
+          forceDirect: forceDirect,
+          forceClient: forceClient);
 
   static String m3u8Url(String src, String id, {int ep = 1}) {
     return '$_base/api/s/m3u8?src=${Uri.encodeQueryComponent(src)}'
@@ -144,6 +211,24 @@ class MediaHubApi {
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode(body))
           .timeout(const Duration(seconds: 3));
+    } catch (_) {}
+  }
+
+  /// 图片最终失败（解码失败 + WebView 兜底也失败）的一次性匿名上报：
+  /// 只发 src/route/status/kind/url 技术字段，不带任何用户/设备信息，失败静默。
+  Future<void> imgErrorReport({required String src, required String route, required String status, required String url, String kind = 'ios'}) async {
+    if (url.trim().isEmpty) return;
+    try {
+      final uri = Uri.parse('$baseUrl/api/img/err');
+      final body = <String, dynamic>{
+        'src': src,
+        'route': route,
+        'status': status,
+        'kind': kind,
+        'url': url.length > 400 ? url.substring(0, 400) : url,
+      };
+      await http.post(uri, headers: {'Content-Type': 'application/json'}, body: jsonEncode(body))
+          .timeout(const Duration(seconds: 4));
     } catch (_) {}
   }
 
@@ -300,15 +385,52 @@ class MediaHubApi {
     return d;
   }
 
+  static List<String> _strList(dynamic raw) =>
+      raw is List ? raw.map((e) => '$e'.trim()).where((e) => e.isNotEmpty).toList() : const [];
+
+  static Map<String, List<String>> _strListMap(dynamic raw) {
+    final out = <String, List<String>>{};
+    if (raw is Map) {
+      raw.forEach((k, v) {
+        final list = _strList(v);
+        if (list.isNotEmpty) out['$k'] = list;
+      });
+    }
+    return out;
+  }
+
+  static int _navRank(String key, List<String> order) {
+    final i = order.indexOf(key);
+    return i < 0 ? 999 : i;
+  }
+
+  Future<Map<String, dynamic>> fetchNavConfig() async {
+    try {
+      final d = await _getJson('/api/nav/config', timeout: const Duration(seconds: 8));
+      if (d is Map && d['config'] is Map) return (d['config'] as Map).cast<String, dynamic>();
+    } catch (_) {
+      // 旧后端没有该接口 / 请求失败：退回原行为，不报错
+    }
+    return const <String, dynamic>{};
+  }
+
   Future<List<SourceDef>> fetchUiSources() async {
     final data = await _getJson('/api/s/ui', timeout: const Duration(seconds: 10));
     if (data is! Map || data['sources'] is! List) return const [];
+    final navCfg = await fetchNavConfig();
+    final hiddenNav = _strList(navCfg['hidden_nav']).toSet();
+    final hiddenGroups = _strList(navCfg['hidden_groups']).toSet();
+    final groupOrder = _strList(navCfg['group_order']);
+    final itemOrder = _strListMap(navCfg['item_order']);
+    final tabsCfg = _strListMap(navCfg['tabs']);
+    final hiddenTabs = _strListMap(navCfg['hidden_tabs']);
     final out = <SourceDef>[];
     for (final raw in (data['sources'] as List)) {
       if (raw is! Map) continue;
       final j = raw.cast<String, dynamic>();
+      final srcKey = '${j['key'] ?? ''}';
       final tabsRaw = j['tabs'];
-      final tabs = <TabDef>[];
+      var tabs = <TabDef>[];
       if (tabsRaw is List) {
         for (final t in tabsRaw) {
           if (t is Map && '${t['key'] ?? ''}'.isNotEmpty) {
@@ -316,6 +438,23 @@ class MediaHubApi {
           }
         }
       }
+      // 后台 config.tabs[src] 排序：先按配置顺序，未列出的保持原顺序排后
+      final wantTabs = tabsCfg[srcKey] ?? const <String>[];
+      if (wantTabs.isNotEmpty && tabs.isNotEmpty) {
+        final byKey = {for (final t in tabs) t.key: t};
+        final ordered = <TabDef>[];
+        for (final k in wantTabs) {
+          final hit = byKey.remove(k);
+          if (hit != null) ordered.add(hit);
+        }
+        ordered.addAll(byKey.values);
+        tabs = ordered;
+      }
+      // hidden_tabs[src] 移除被隐藏 tab
+      final hide = hiddenTabs[srcKey] ?? const <String>[];
+      if (hide.isNotEmpty) tabs = tabs.where((t) => !hide.contains(t.key)).toList();
+      // 本地短片：后端 /api/ls/list 无时间排序，'最近入库' 无意义，始终丢弃
+      if (srcKey == 'local') tabs = tabs.where((t) => t.key != 'inc').toList();
       if (tabs.isEmpty) continue;
       final actionsRaw = j['actions'];
       final actions = <String>[
@@ -324,10 +463,13 @@ class MediaHubApi {
             if ('$a'.trim().isNotEmpty && '$a' != '来源' && '$a' != '刷新' && '$a' != '发帖' && '$a' != '原站')
               '$a'
       ];
+      if (hiddenNav.contains(srcKey)) continue;
+      final group = '${j['group'] ?? '其他'}';
+      if (hiddenGroups.contains(group)) continue;
       out.add(SourceDef(
-        key: '${j['key'] ?? ''}',
+        key: srcKey,
         name: '${j['name'] ?? j['key']}',
-        group: '${j['group'] ?? '其他'}',
+        group: group,
         desc: '${j['desc'] ?? ''}',
         layout: '${j['layout'] ?? 'poster'}',
         ratio: '${j['ratio'] ?? 'video'}',
@@ -335,7 +477,19 @@ class MediaHubApi {
         tabs: tabs,
       ));
     }
-    return out;
+    if (out.length < 2) return out;
+    final indexed = out.asMap().entries.toList();
+    indexed.sort((ea, eb) {
+      final a = ea.value;
+      final b = eb.value;
+      final g = _navRank(a.group, groupOrder).compareTo(_navRank(b.group, groupOrder));
+      if (g != 0) return g;
+      final want = itemOrder[a.group] ?? const <String>[];
+      final r = _navRank(a.key, want).compareTo(_navRank(b.key, want));
+      if (r != 0) return r;
+      return ea.key.compareTo(eb.key);
+    });
+    return [for (final e in indexed) e.value];
   }
 
   Future<List<LocalDir>> localDirs() async {
@@ -571,6 +725,27 @@ extension MediaHubPlayInfoApi on MediaHubApi {
   static final Map<String, Future<PlayInfo>> _inFlight = {};
   static const int _ttlMs = 8 * 60 * 1000;
   static const int _maxEntries = 64;
+
+  /// 同步查询内存 playInfo 缓存：key 规则与 playInfo 完全一致，不触发网络/磁盘刷新。
+  static PlayInfo? cachedPlayInfo(
+    String src,
+    String id, {
+    int ep = 1,
+    String? epid,
+    bool forceProxy = false,
+    bool forceDirect = false,
+    bool forceClient = false,
+  }) {
+    final key = '$src|$id|$ep|${epid ?? ''}|${forceProxy ? 1 : 0}|${forceDirect ? 1 : 0}|${forceClient ? 1 : 0}';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final hit = _cache[key];
+    if (hit == null) return null;
+    if (now >= hit.exp) {
+      _cache.remove(key);
+      return null;
+    }
+    return hit.info;
+  }
 
   /// 磁盘缓存：命中后秒开并后台刷新，重启 App 仍可用。
   /// TTL 可配（默认 15 分钟）；dy 链接寿命短，磁盘只用短 TTL。

@@ -52,6 +52,38 @@ class _AggListPageState extends State<AggListPage> {
   int _gridCols = 2;
   double _gridRatio = (16 / 9) / 1.68;
 
+  /// 当前生效筛选：选了具体源时只保留 src: 属于当前源的条件。
+  List<String> get _activeFilters {
+    if (_srcFilter == null) return _filters;
+    final p = '$_srcFilter:';
+    return _filters.where((f) => f.startsWith(p)).toList();
+  }
+
+  Future<void> _saveFilters() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      if (_filters.isEmpty) {
+        await sp.remove(_filterPrefKey);
+      } else {
+        await sp.setStringList(_filterPrefKey, _filters);
+      }
+    } catch (_) {}
+  }
+
+  /// 切换来源筛选（v5.1）：选具体源时移除其它源已选条件并写回；切回全部不恢复已移除条件。
+  Future<void> _setSourceFilter(String? key) async {
+    if (key == _srcFilter) return;
+    setState(() {
+      _srcFilter = key;
+      if (key != null) {
+        final p = '$key:';
+        _filters = _filters.where((f) => f.startsWith(p)).toList();
+      }
+    });
+    await _saveFilters();
+    if (mounted) _load(reset: true);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -81,9 +113,11 @@ class _AggListPageState extends State<AggListPage> {
   }
 
   Future<void> _openFilters() async {
-    var temp = List<String>.from(_filters);
+    final active = _activeFilters;
+    var temp = List<String>.from(active);
     var fq = '';
     final expanded = <String>{};
+    if (_srcFilter != null) expanded.add(_srcFilter!);
     for (final f in temp) { final i = f.indexOf(':'); if (i > 0) expanded.add(f.substring(0, i)); }
     await showModalBottomSheet<void>(
       context: context,
@@ -92,6 +126,8 @@ class _AggListPageState extends State<AggListPage> {
         final q = fq.trim().toLowerCase();
         final rows = <Map<String, dynamic>>[];
         for (final raw in _catalog) {
+          // 选中具体源时面板只列这个源的分类（搜索也不能搜出别的源）
+          if (_srcFilter != null && '${raw['src']}' != _srcFilter) continue;
           final s = Map<String, dynamic>.from(raw);
           final tabs = ((s['tabs'] is List) ? s['tabs'] as List : const []).whereType<Map>().map((t) => Map<String, dynamic>.from(t)).toList();
           final hay = '${s['name'] ?? ''} ${s['src'] ?? ''} ${tabs.map((t) => '${t['label'] ?? ''} ${t['key'] ?? ''}').join(' ')}'.toLowerCase();
@@ -141,6 +177,7 @@ class _AggListPageState extends State<AggListPage> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 InkWell(
+                                  key: ValueKey('agg-filter-row-$src'),
                                   onTap: () => setSheet(() { if (expanded.contains(src)) { expanded.remove(src); } else { expanded.add(src); } }),
                                   child: Padding(
                                     padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
@@ -183,11 +220,15 @@ class _AggListPageState extends State<AggListPage> {
                         style: FilledButton.styleFrom(backgroundColor: AppColors.brand, minimumSize: const Size.fromHeight(44)),
                         onPressed: () async {
                           Navigator.pop(ctx);
-                          setState(() { _filters = temp; _srcFilter = null; });
-                          try {
-                            final sp = await SharedPreferences.getInstance();
-                            if (temp.isEmpty) { await sp.remove(_filterPrefKey); } else { await sp.setStringList(_filterPrefKey, temp); }
-                          } catch (_) {}
+                          setState(() {
+                            if (_srcFilter != null) {
+                              final p = '$_srcFilter:';
+                              _filters = temp.where((f) => f.startsWith(p)).toList();
+                            } else {
+                              _filters = temp;
+                            }
+                          });
+                          await _saveFilters();
                           _load(reset: true);
                         },
                         child: Text(temp.isEmpty ? '显示全部内容' : '应用（${temp.length}）'),
@@ -229,7 +270,6 @@ class _AggListPageState extends State<AggListPage> {
       setState(() {
         _loading = true;
         _failed = false;
-        _srcFilter = null;
         _items.clear();
         _page = 1;
         _end = false;
@@ -238,7 +278,8 @@ class _AggListPageState extends State<AggListPage> {
       setState(() => _loadingMore = true);
     }
     try {
-      final r = await MediaHubApi.instance.aggList(_apiKind, page: _page, size: 24, filters: _filters.isEmpty ? null : _filters);
+      final af = _activeFilters;
+      final r = await MediaHubApi.instance.aggList(_apiKind, page: _page, size: 24, filters: af.isEmpty ? null : af);
       if (!mounted || seq != _seq) return;
       final seen = _items.map((e) => '${e.src}/${e.id}').toSet();
       final add = <MediaItem>[];
@@ -298,6 +339,7 @@ class _AggListPageState extends State<AggListPage> {
         : (isImage || isPost ? (3 / 4) / 1.42 : (16 / 9) / 1.68);
     final srcs = <String>[];
     for (final it in _items) { if (it.src.isNotEmpty && !srcs.contains(it.src)) srcs.add(it.src); }
+    final activeFilters = _activeFilters;
     final shown = _srcFilter == null ? _items : _items.where((it) => it.src == _srcFilter).toList();
     final body = Scaffold(
       backgroundColor: AppColors.bg,
@@ -355,7 +397,7 @@ class _AggListPageState extends State<AggListPage> {
                       backgroundColor: Colors.white,
                       side: BorderSide(color: on ? AppColors.brand : AppColors.border),
                       showCheckmark: false,
-                      onSelected: (_) => setState(() => _srcFilter = key),
+                      onSelected: (_) => _setSourceFilter(key),
                     );
                   },
                 ),
@@ -366,24 +408,24 @@ class _AggListPageState extends State<AggListPage> {
                 ActionChip(
                   backgroundColor: Colors.white,
                   side: const BorderSide(color: AppColors.border),
-                  label: Text(_filters.isEmpty ? '筛选' : '筛选（${_filters.length}）', style: const TextStyle(fontSize: 11, color: AppColors.text2)),
+                  label: Text(activeFilters.isEmpty ? '筛选' : '筛选（${activeFilters.length}）', style: const TextStyle(fontSize: 11, color: AppColors.text2)),
                   onPressed: _openFilters,
                 ),
-                if (_filters.isNotEmpty) ...[
+                if (activeFilters.isNotEmpty) ...[
                   const SizedBox(width: 8),
                 ],
               ]),
             ),
-            if (_filters.isNotEmpty)
+            if (activeFilters.isNotEmpty)
               SizedBox(
                 height: 34,
                 child: ListView.separated(
                   padding: const EdgeInsets.symmetric(horizontal: 14),
                   scrollDirection: Axis.horizontal,
-                  itemCount: _filters.length,
+                  itemCount: activeFilters.length,
                   separatorBuilder: (_, __) => const SizedBox(width: 6),
                   itemBuilder: (_, i) {
-                    final k = _filters[i];
+                    final k = activeFilters[i];
                     String label = k;
                     for (final s in _catalog) {
                       if ('${s['src']}:'.allMatches(k).isNotEmpty) {
@@ -395,8 +437,8 @@ class _AggListPageState extends State<AggListPage> {
                     return InputChip(
                       label: Text(label, style: const TextStyle(fontSize: 11)),
                       onDeleted: () async {
-                        setState(() { _filters = List<String>.from(_filters)..remove(k); _srcFilter = null; });
-                        try { final sp = await SharedPreferences.getInstance(); await sp.setStringList(_filterPrefKey, _filters); } catch (_) {}
+                        setState(() { _filters = List<String>.from(_filters)..remove(k); });
+                        await _saveFilters();
                         _load(reset: true);
                       },
                     );

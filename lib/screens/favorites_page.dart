@@ -10,6 +10,7 @@ import '../widgets/confirm_unlike.dart';
 import '../widgets/route_image.dart';
 import '../widgets/privacy_eye.dart';
 import 'author_gallery_pages.dart';
+import 'board98_page.dart';
 import 'detail_page.dart';
 
 class FavoritesPage extends StatefulWidget {
@@ -64,38 +65,98 @@ class _FavoritesPageState extends State<FavoritesPage> {
     } catch (_) {}
   }
 
-  Future<void> _open(Map<String, dynamic> it) async {
-    final rawSrc = '${it['src']}';
-    final normalized = rawSrc == 't98' ? '98t' : rawSrc;
-    if (normalized == 'gal') {
-      final gid = int.tryParse('${it['id']}') ?? 0;
-      if (gid > 0) {
-        var name = '${it['title'] ?? ''}';
-        var count = 0;
-        try {
-          final list = await MediaHubApi.instance.galList();
-          final hit = list.where((g) => int.tryParse('${g['id']}') == gid).firstOrNull;
-          if (hit != null) {
-            name = '${hit['name'] ?? name}';
-            count = int.tryParse('${hit['count']}') ?? 0;
-          }
-        } catch (_) {}
-        if (!mounted) return;
-        await Navigator.of(context).push(CupertinoPageRoute(
-          builder: (_) => GalleryDetailPage(gid: gid, name: name.isEmpty ? '图集 $gid' : name, count: count),
-        ));
-        return;
-      }
+  /// 按服务端给的 url 判断跳到哪个页面（与 Web Fav.vue `if (it.url) router.push(it.url)` 对齐）。
+  /// 返回 true 表示已处理；无法识别的 url 返回 false 交给兜底。
+  Future<bool> _openUrl(Map<String, dynamic> it, String url) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return false;
+    final segs = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    if (segs.isEmpty) return false;
+    if (segs.first == 't98' && segs.length >= 2) {
+      final tid = segs[1];
+      if (!mounted) return true;
+      await Navigator.of(context).push(CupertinoPageRoute(
+        builder: (_) => Thread98Page(tid: tid, title: '${it['title'] ?? ''}'),
+      ));
+      return true;
     }
+    if (segs.first == 'gal' && segs.length >= 2) {
+      final gid = int.tryParse(segs[1]) ?? 0;
+      if (gid <= 0) return false;
+      await _openGallery(it, gid);
+      return true;
+    }
+    if (segs.first == 'v' && segs.length >= 3) {
+      await _openDetail(it, segs[1], segs[2]);
+      return true;
+    }
+    if (segs.first == 'thread' && segs.length >= 2) {
+      if (!mounted) return true;
+      await Navigator.of(context).push(CupertinoPageRoute(
+        builder: (_) => Thread98Page(tid: segs[1], title: '${it['title'] ?? ''}'),
+      ));
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> _openGallery(Map<String, dynamic> it, int gid) async {
+    var name = '${it['title'] ?? ''}';
+    var count = 0;
+    try {
+      final list = await MediaHubApi.instance.galList();
+      final hit = list.where((g) => int.tryParse('${g['id']}') == gid).firstOrNull;
+      if (hit != null) {
+        name = '${hit['name'] ?? name}';
+        count = int.tryParse('${hit['count']}') ?? 0;
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    await Navigator.of(context).push(CupertinoPageRoute(
+      builder: (_) => GalleryDetailPage(gid: gid, name: name.isEmpty ? '图集 $gid' : name, count: count),
+    ));
+  }
+
+  Future<void> _openDetail(Map<String, dynamic> it, String srcKey, String id) async {
+    final normalized = srcKey == 't98' ? '98t' : srcKey;
     final src = findSource(normalized) ?? SourceDef(key: normalized, name: normalized, group: '其他', desc: '', layout: 'poster', ratio: 'video', actions: const [], tabs: const [TabDef('new', '最新')]);
     final item = MediaItem(
-      id: '${it['id']}',
+      id: id.isNotEmpty ? id : '${it['id']}',
       title: '${it['title'] ?? it['id']}',
       cover: '${it['cover'] ?? ''}',
       src: normalized,
       type: '${it['kind'] ?? 'video'}',
     );
+    if (!mounted) return;
     await Navigator.of(context).push(CupertinoPageRoute(builder: (_) => DetailPage(source: src, item: item)));
+  }
+
+  Future<void> _open(Map<String, dynamic> it) async {
+    final rawSrc = '${it['src']}';
+    final normalized = rawSrc == 't98' ? '98t' : rawSrc;
+    final kind = '${it['kind'] ?? ''}'.trim();
+    // 1) 服务端返回的 url 最准（98t 帖子 / 图集 / 带 ep 的详情链接都靠它，客户端拼不出来）
+    final url = '${it['url'] ?? ''}'.trim();
+    if (url.isNotEmpty && await _openUrl(it, url)) return;
+    // 2) 无可用 url：gal → 图集详情；98t 帖子 → 98 帖子页（/api/s/detail 对帖子返回的是不可播放结构）
+    if (normalized == 'gal') {
+      final gid = int.tryParse('${it['id']}') ?? 0;
+      if (gid > 0) {
+        await _openGallery(it, gid);
+        return;
+      }
+    }
+    if (normalized == '98t' || kind == 'post') {
+      final tid = '${it['id']}'.trim();
+      if (tid.isNotEmpty) {
+        if (!mounted) return;
+        await Navigator.of(context).push(CupertinoPageRoute(
+          builder: (_) => Thread98Page(tid: tid, title: '${it['title'] ?? ''}'),
+        ));
+        return;
+      }
+    }
+    await _openDetail(it, normalized, '${it['id']}');
   }
 
   @override
@@ -131,7 +192,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
                   ),
                   itemBuilder: (_, i) {
                     final it = _items[i];
-                    final img = MediaHubApi.imageUrl('${it['cover'] ?? ''}');
+                    final img = MediaHubApi.coverUrl('${it['src'] ?? ''}', it);
                     return InkWell(
                       borderRadius: BorderRadius.circular(12),
                       onTap: () => _open(it),

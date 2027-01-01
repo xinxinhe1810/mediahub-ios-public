@@ -291,6 +291,21 @@ void main() {
         await tester.pumpWidget(MaterialApp(home: SourceWorkspace(source: tx, onOpenSwitcher: () {})));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 60));
+        expect(kinds.first, 'rec');
+        // v5.1: 推荐/列表不在顶部一级分类里 → 禁用横滑
+        final feedCenter = tester.getCenter(find.byType(PageView));
+        final g0 = await tester.startGesture(feedCenter);
+        await g0.moveBy(const Offset(-260, 0));
+        await tester.pump();
+        await g0.up();
+        await tester.pump();
+        expect(kinds.where((k) => k == 'home'), isEmpty, reason: '推荐页横滑禁用');
+
+        // 切到顶部一级分类「标签」→ 网格可横滑到下一个「演员」
+        await tester.tap(find.byKey(const ValueKey('source-top-tab-tag')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(kinds.last, 'tag');
         expect(find.text('视频A'), findsWidgets);
         final grid = find.byType(GridView);
         final center = tester.getCenter(grid);
@@ -304,21 +319,21 @@ void main() {
         expect(during.dx, lessThan(before.dx - 25), reason: '列表内容随手指位移');
         await g1.up();
         await tester.pumpAndSettle();
-        expect(kinds.where((k) => k == 'home'), isEmpty);
+        expect(kinds.where((k) => k == 'actor'), isEmpty);
 
-        // 大幅左滑：切到下一个 tab（tx: home），底部选中态同步为「列表」
+        // 大幅左滑：切到下一个顶部一级 tab（tx: actor），顶部选中态同步
         final g2 = await tester.startGesture(center);
         await g2.moveBy(const Offset(-260, 0));
         await tester.pump();
         await g2.up();
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 60));
-        expect(kinds.last, 'home');
-        final listText = tester.widget<Text>(find.descendant(
-          of: find.byKey(const ValueKey('source-bottom-tab-list')),
-          matching: find.text('列表'),
+        expect(kinds.last, 'actor');
+        final actorText = tester.widget<Text>(find.descendant(
+          of: find.byKey(const ValueKey('source-top-tab-actor')),
+          matching: find.text('演员'),
         ));
-        expect(listText.style?.fontWeight, FontWeight.w700, reason: '底部选中态同步');
+        expect(actorText.style?.fontWeight, FontWeight.w700, reason: '顶部选中态同步');
       }, () => client);
       await tester.pumpWidget(const SizedBox.shrink());
     });

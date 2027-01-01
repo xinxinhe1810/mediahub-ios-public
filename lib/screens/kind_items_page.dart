@@ -10,13 +10,41 @@ import '../widgets/media_card.dart';
 import '../widgets/privacy_eye.dart';
 import 'detail_page.dart';
 
+/// 目录条目（id t:/a:）跳转：t: → tag 分类列表；a: → actor/artist 列表。
+/// 请求带 c=name（新后端约定）并同时带 id=name 兼容 cos/tx 既有按 id 取分类的逻辑。
+String directoryListKind(String src, String id) {
+  final s = findSource(src);
+  if (id.startsWith('t:')) return 'tag';
+  if (s != null) {
+    if (s.tabs.any((t) => t.key == 'actor')) return 'actor';
+    if (s.tabs.any((t) => t.key == 'artist')) return 'artist';
+  }
+  return src == 'cos' ? 'artist' : 'actor';
+}
+
+Future<void> openDirectoryEntry(BuildContext context, String src, MediaItem item) async {
+  final name = item.id.length > 2 ? item.id.substring(2).trim() : '';
+  if (name.isEmpty) return;
+  final kind = directoryListKind(src, item.id);
+  await Navigator.of(context).push(CupertinoPageRoute(
+    builder: (_) => KindItemsPage(
+      src: src,
+      kind: kind,
+      title: item.title.isNotEmpty ? item.title : name,
+      extra: {'c': name, 'id': name},
+    ),
+  ));
+}
+
 /// 单源按 kind 聚合的列表页（v4.4）：AV 演员/片商/分类 chips 点进来。
 /// kind 直接透传给 /api/s/list?src=&kind=（AV：actor/xxx、studio/xxx、cls/xxx）。
 class KindItemsPage extends StatefulWidget {
   final String src;
   final String kind;
   final String title;
-  const KindItemsPage({super.key, required this.src, required this.kind, required this.title});
+  /// 额外查询参数（如目录条目 t:/a: 跳转时的 c=name / id=name）。
+  final Map<String, String> extra;
+  const KindItemsPage({super.key, required this.src, required this.kind, required this.title, this.extra = const {}});
 
   @override
   State<KindItemsPage> createState() => _KindItemsPageState();
@@ -62,7 +90,7 @@ class _KindItemsPageState extends State<KindItemsPage> {
       _failed = false;
     });
     try {
-      final r = await MediaHubApi.instance.list(widget.src, widget.kind, page: _page);
+      final r = await MediaHubApi.instance.list(widget.src, widget.kind, page: _page, extra: widget.extra);
       if (!mounted) return;
       setState(() {
         _items.addAll(r.items);

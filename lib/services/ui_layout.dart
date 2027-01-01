@@ -19,7 +19,7 @@ class UiLayout {
   final int version;
 
   const UiLayout({
-    this.videoColumns = 1,
+    this.videoColumns = 2,
     this.galleryColumns = 2,
     this.postColumns = 2,
     this.showScore = true,

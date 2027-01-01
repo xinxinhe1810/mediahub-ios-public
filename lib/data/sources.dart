@@ -35,7 +35,7 @@ const sources = <SourceDef>[
   SourceDef(key:'cpt', name:'CosplayTele', group:'图集类', desc:'Cosplay / Nude / Ero / Video / Anime', layout:'gallery', ratio:'image', actions:['筛选', '下载', '我的'], tabs:[TabDef('inc', '最近入库'), TabDef('cat:cosplay', 'Cosplay'), TabDef('cat:cosplay-nudee', 'Cosplay Nude'), TabDef('cat:cosplay-ero', 'Cosplay Ero'), TabDef('cat:video-cosplayyy', 'Video Cosplay'), TabDef('cat:anime', 'Anime'), TabDef('cat:genshin-impact', 'Genshin')]),
   SourceDef(key:'mhxs', name:'漫画小生', group:'图集类', desc:'全部 / 3D漫画 / AI国漫 / AI绘画 / 视频', layout:'gallery', ratio:'image', actions:['筛选', '下载', '我的'], tabs:[TabDef('rank', '全部'), TabDef('inc', '最近入库'), TabDef('3d', '3D漫画'), TabDef('aiguoman', 'AI国漫'), TabDef('aihui', 'AI绘画'), TabDef('video', '视频')]),
   SourceDef(key:'av', name:'本地AV', group:'本地', desc:'推荐 / 演员 / 片商 / 风格 / 全部', layout:'localav', ratio:'video', actions:['筛选', '收藏', '我的'], tabs:[TabDef('rec', '推荐'), TabDef('actor', '演员'), TabDef('studio', '片商'), TabDef('tag', '风格'), TabDef('all', '全部'), TabDef('inc', '最近入库')]),
-  SourceDef(key:'local', name:'本地短片', group:'本地', desc:'本地短片 / 最近入库 / 全部', layout:'localvideo', ratio:'video', actions:['筛选', '收藏', '我的'], tabs:[TabDef('rec', '推荐'), TabDef('all', '全部'), TabDef('inc', '最近入库')]),
+  SourceDef(key:'local', name:'本地短片', group:'本地', desc:'本地短片 / 全部', layout:'localvideo', ratio:'video', actions:['筛选', '收藏', '我的'], tabs:[TabDef('rec', '推荐'), TabDef('all', '全部')]),
 ];
 
 SourceDef? findSource(String key){ for(final s in sources){ if(s.key==key) return s; } return null; }

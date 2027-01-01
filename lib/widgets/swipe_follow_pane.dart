@@ -10,6 +10,8 @@ class SwipeFollowPane extends StatefulWidget {
   final ValueChanged<int>? onSwipe;
   final bool canSwipePrev;
   final bool canSwipeNext;
+  /// false 时完全禁用横向拖动（推荐流/列表等非顶部一级分类页避免与竖滑 feed 冲突）。
+  final bool enabled;
 
   /// 松手切换阈值（占宽度比例）。
   final double thresholdFraction;
@@ -24,6 +26,7 @@ class SwipeFollowPane extends StatefulWidget {
     this.onSwipe,
     this.canSwipePrev = true,
     this.canSwipeNext = true,
+    this.enabled = true,
     this.thresholdFraction = .22,
     this.flingVelocity = 320,
     this.settleDuration = const Duration(milliseconds: 180),
@@ -101,6 +104,7 @@ class _SwipeFollowPaneState extends State<SwipeFollowPane> with SingleTickerProv
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       // down：越过 slop 立即把累计位移交给内容，消除跟手死区

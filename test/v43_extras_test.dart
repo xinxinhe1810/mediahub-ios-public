@@ -168,8 +168,9 @@ void main() {
         try { dir.deleteSync(recursive: true); } catch (_) {}
       });
 
+      final png16 = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, ...List.filled(8, 7)]);
       expect(await DiskImageCache.get('tx', 'https://cdn.test/a.jpg', w: 400), isNull);
-      await DiskImageCache.put('tx', 'https://cdn.test/a.jpg', Uint8List.fromList(List.filled(16, 7)), w: 400);
+      await DiskImageCache.put('tx', 'https://cdn.test/a.jpg', png16, w: 400);
       final hit = await DiskImageCache.get('tx', 'https://cdn.test/a.jpg', w: 400);
       expect(hit, isNotNull);
       expect(hit!.length, 16);
@@ -195,7 +196,7 @@ void main() {
         try { dir.deleteSync(recursive: true); } catch (_) {}
       });
       DiskImageCache.maxBytes = 1000;
-      final bytes = Uint8List.fromList(List.filled(8, 1));
+      final bytes = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
       await DiskImageCache.put('tx', 'u1', bytes, w: 100);
       await DiskImageCache.put('tx', 'u2', bytes, w: 100);
       await DiskImageCache.put('tx', 'u3', bytes, w: 100);
@@ -222,9 +223,10 @@ void main() {
         try { dir.deleteSync(recursive: true); } catch (_) {}
       });
       var hits = 0;
+      final png = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
       final client = MockClient((req) async {
         hits++;
-        return http.Response.bytes(utf8.encode('IMAGEDATA'), 200);
+        return http.Response.bytes(png, 200);
       });
       final a = await DiskImageCache.getOrFetch('tx', 'https://cdn.test/p.jpg', w: 240, client: client);
       expect(a, isNotNull);
@@ -448,7 +450,7 @@ void main() {
         ),
       ));
       await tester.pump();
-      expect(find.text('二级分类'), findsOneWidget);
+      expect(find.text('二级分类'), findsNothing, reason: 'v5.1 去掉「二级分类」文字标签');
       expect(find.byKey(const ValueKey('cat-chip-人妻')), findsOneWidget);
 
       // 多选：点两个 chip
@@ -457,8 +459,11 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('cat-chip-熟女')));
       await tester.pump();
       expect(selected, {'人妻', '熟女'});
-      expect(find.text('人妻 ✓'), findsOneWidget, reason: '已选状态可见');
-      expect(find.text('已选 2'), findsOneWidget);
+      expect(find.text('人妻 ✓'), findsNothing, reason: 'v5.1 选中只换配色不加 ✓');
+      expect(find.byKey(const ValueKey('cat-filter-badge')), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const ValueKey('cat-filter-badge')), matching: find.text('2')), findsOneWidget);
+      expect(find.textContaining('已选 2'), findsNothing, reason: 'v5.1 筛选按钮不显示已选N文字');
+      expect(find.text('筛选'), findsNothing, reason: 'v5.1 筛选按钮只保留 tune 图标');
       expect(find.byKey(const ValueKey('cat-clear')), findsOneWidget);
 
       // 清空
@@ -466,6 +471,7 @@ void main() {
       await tester.pump();
       expect(selected, isEmpty);
       expect(find.byKey(const ValueKey('cat-clear')), findsNothing);
+      expect(find.byKey(const ValueKey('cat-filter-badge')), findsNothing);
 
       // 筛选面板：全量勾选后应用
       await tester.tap(find.byKey(const ValueKey('cat-filter-btn')));

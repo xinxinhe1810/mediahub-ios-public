@@ -19,6 +19,7 @@ import 'favorites_page.dart';
 import 'more_pages.dart';
 import '../services/source_cats.dart';
 import '../services/ui_layout.dart';
+import '../widgets/cat_bar.dart';
 import '../widgets/source_cat_bar.dart';
 import '../widgets/swipe_follow_pane.dart';
 
@@ -50,6 +51,7 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
   int _requestId = 0;
   List<LocalDir> _localDirs = [];
   String _lsCat = '';
+  String _lsParentCat = '';
   List<SourceCat> _cats = const [];
   final Set<String> _selCats = {};
   int _catSeq = 0;
@@ -60,13 +62,14 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
     super.initState();
     _tab = UiMemory.tab(widget.source.key) ?? _initialTab();
     if (!widget.source.tabs.any((t) => t.key == _tab)) _tab = _initialTab();
+    _lsPref = widget.source.key == 'local' && _tab == 'rec';
     _scrollController = ScrollController(initialScrollOffset: UiMemory.scroll(widget.source.key));
     _scrollController.addListener(_onScroll);
     if (widget.source.key == 'local') _loadLocalDirs();
     UiLayout.notifier.addListener(_onLayoutChanged);
     UiLayout.ensureFresh();
     _load(reset: true);
-    _loadCats();
+    if (widget.source.key != 'local') _loadCats();
   }
 
   void _onLayoutChanged() {
@@ -115,7 +118,11 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
 
   Future<void> _loadLocalDirs() async {
     try {
-      final dirs = await MediaHubApi.instance.localDirs();
+      var dirs = await MediaHubApi.instance.localDirs();
+      try {
+        final cfg = await SourceCats.navCats('local', _tab);
+        dirs = SourceCats.applyNavDirs(dirs, cfg.order, cfg.hidden);
+      } catch (_) {}
       if (mounted) setState(() => _localDirs = dirs);
     } catch (_) {
       // 目录接口失败时仍可看全部本地短片
@@ -216,9 +223,9 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
     return widget.source.tabs.where((t) => !skip.contains(t.key)).toList();
   }
 
-  /// 跟随拖动切换相邻一级 tab（-1 上一个 / +1 下一个）。
+  /// 跟随拖动切换相邻一级 tab（-1 上一个 / +1 下一个）；只在顶部一级分类里切换。
   void _swipeTabDir(int dir) {
-    final tabs = widget.source.tabs;
+    final tabs = _topTabs;
     final i = tabs.indexWhere((t) => t.key == _tab);
     if (i < 0) return;
     final next = i + dir;
@@ -234,11 +241,24 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
       _tab = key;
       _selCats.clear();
       _cats = const [];
+      if (widget.source.key == 'local') {
+        _lsCat = '';
+        _lsParentCat = '';
+        _lsPref = key == 'rec';
+      }
     });
     if (_scrollController.hasClients) _scrollController.jumpTo(0);
     _load(reset: true);
-    _loadCats();
+    if (widget.source.key != 'local') _loadCats();
   }
+
+  void _onFeedLoadMore() {
+    if (!_hasMore || _loading || _loadingMore) return;
+    _load(reset: false);
+  }
+
+  /// 单源推荐流：推荐 tab 整屏竖向 feed（不再渲染 GridView）。
+  bool get _isRecFeed => widget.source.key != '98t' && _hasRecTabs && _tab == _recTab!.key;
 
   void _open(MediaItem item) {
     if (widget.source.key == 'dy') {
@@ -256,6 +276,9 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
   Widget build(BuildContext context) {
     final s = widget.source;
     if (s.key == '98t') return Board98Page(onOpenSwitcher: widget.onOpenSwitcher);
+    final topTabs = _topTabs;
+    final topIdx = topTabs.indexWhere((t) => t.key == _tab);
+    final canSwipeTabs = topIdx >= 0 && topTabs.length > 1;
     return Scaffold(
       backgroundColor: AppColors.bg,
       body: SafeArea(
@@ -263,18 +286,19 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
         child: Column(
           children: [
             _topbar(s),
-            if (_topTabs.isNotEmpty) _tabs(s),
+            if (topTabs.isNotEmpty) _tabs(s),
             if (s.key != 'local') SourceCatBar(cats: _cats, selected: _selCats, onChanged: _applyCats),
+            if (s.key == 'local') _localCatBars(),
             Expanded(
               child: SwipeFollowPane(
-                canSwipePrev: widget.source.tabs.indexWhere((t) => t.key == _tab) > 0,
-                canSwipeNext: widget.source.tabs.indexWhere((t) => t.key == _tab) < widget.source.tabs.length - 1,
-                onSwipe: _swipeTabDir,
+                enabled: canSwipeTabs && !_isRecFeed,
+                canSwipePrev: canSwipeTabs && topIdx > 0,
+                canSwipeNext: canSwipeTabs && topIdx < topTabs.length - 1,
+                onSwipe: canSwipeTabs ? _swipeTabDir : null,
                 child: _mainBody(s),
               ),
             ),
-            if (_hasRecTabs) _bottomTabs(s),
-            _bottomActions(s),
+            _bottomBar(s),
           ],
         ),
       ),
@@ -352,157 +376,222 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
 
   Widget _tabs(SourceDef s) {
     final tabs = _topTabs;
-    return SizedBox(
-      height: 42,
-      child: ListView.separated(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        scrollDirection: Axis.horizontal,
-        itemCount: tabs.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 18),
-        itemBuilder: (_, i) {
-          final t = tabs[i];
-          final on = t.key == _tab;
-          return InkWell(
-            onTap: () => _selectTab(t.key),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Text(
-                  t.label,
-                  style: TextStyle(fontSize: 13, color: on ? AppColors.text : AppColors.text3, fontWeight: on ? FontWeight.w700 : FontWeight.w500),
-                ),
-                const SizedBox(height: 5),
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 160),
-                  width: on ? 18 : 0,
-                  height: 3,
-                  decoration: BoxDecoration(color: AppColors.brand, borderRadius: BorderRadius.circular(99)),
-                ),
-              ],
-            ),
-          );
-        },
+    return CatBar(
+      keyPrefix: 'source-top-tab',
+      items: [
+        for (final t in tabs) CatBarItem(t.key, t.label, selected: t.key == _tab),
+      ],
+      onSelect: _selectTab,
+    );
+  }
+
+  /// 底部统一玻璃条（v5.1）：推荐、列表 + 源 actions（已过滤「筛选」）同层级，
+  /// Expanded 均分，最多 5 项不出溢出；推荐/列表保留 source-bottom-tab-* key。
+  Widget _bottomBar(SourceDef s) {
+    final acts = s.actions.where((a) => a != '筛选').take(3).toList();
+    final items = <Widget>[];
+    if (_hasRecTabs) {
+      final rec = _recTab!;
+      final listTab = _listTab!;
+      items.add(_bottomItem(
+        key: const ValueKey('source-bottom-tab-rec'),
+        icon: Icons.recommend_rounded,
+        label: '推荐',
+        selected: _tab == rec.key,
+        onTap: () => _selectTab(rec.key),
+      ));
+      items.add(_bottomItem(
+        key: const ValueKey('source-bottom-tab-list'),
+        icon: Icons.view_list_rounded,
+        label: '列表',
+        selected: _tab == listTab.key,
+        onTap: () => _selectTab(listTab.key),
+      ));
+    }
+    const iconMap = {
+      '收藏': Icons.bookmark_border_rounded,
+      '我的': Icons.person_outline_rounded,
+      '下载': Icons.download_outlined,
+      '追更': Icons.notifications_none_rounded,
+      '筛选': Icons.tune_rounded,
+    };
+    for (final a in acts) {
+      if (items.length >= 5) break;
+      items.add(_bottomItem(
+        icon: iconMap[a] ?? Icons.circle_outlined,
+        label: a,
+        selected: false,
+        onTap: () => _onAction(a),
+      ));
+    }
+    if (items.isEmpty) return const SizedBox.shrink();
+    return SafeArea(
+      top: false,
+      minimum: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      child: Container(
+        height: 60,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: .88),
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: const Color(0x14000000)),
+          boxShadow: const [BoxShadow(color: Color(0x16081A16), blurRadius: 22, offset: Offset(0, 8))],
+        ),
+        child: Row(children: items),
       ),
     );
   }
 
-  /// 底部「推荐 / 列表」两个一级入口（v4.9）：推荐＝源站 rec/推荐 kind；列表＝主列表 kind。
-  Widget _bottomTabs(SourceDef s) {
-    final rec = _recTab!;
-    final listTab = _listTab!;
-    final onRec = _tab == rec.key;
-    Widget seg(String label, bool on, VoidCallback onTap, Key key) {
-      return Expanded(
-        child: InkWell(
-          key: key,
-          borderRadius: BorderRadius.circular(999),
-          onTap: onTap,
-          child: Container(
-            height: 34,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: on ? AppColors.brand100 : Colors.transparent,
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: on ? FontWeight.w700 : FontWeight.w500,
-                color: on ? AppColors.accent : AppColors.text2,
+  Widget _bottomItem({
+    Key? key,
+    required IconData icon,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return Expanded(
+      child: InkWell(
+        key: key,
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: SizedBox(
+          height: 48,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: selected ? AppColors.brand : Colors.transparent,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(icon, size: 18, color: selected ? Colors.white : AppColors.text2),
               ),
-            ),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                  color: selected ? AppColors.brand : AppColors.text2,
+                ),
+              ),
+            ],
           ),
-        ),
-      );
-    }
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-      child: GlassContainer(
-        borderRadius: BorderRadius.circular(999),
-        padding: const EdgeInsets.all(3),
-        child: Row(
-          children: [
-            seg('推荐', onRec, () => _selectTab(rec.key), const ValueKey('source-bottom-tab-rec')),
-            seg('列表', !onRec, () => _selectTab(listTab.key), const ValueKey('source-bottom-tab-list')),
-          ],
         ),
       ),
     );
   }
 
   Widget _mainBody(SourceDef s) {
-    if (s.key == 'local' && _localDirs.isNotEmpty) {
-      final sel = _localDirs.where((d) => d.cat == _lsCat).firstOrNull;
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            height: 42,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
-              children: [
-                _dirChip('全部 ${_localDirs.fold<int>(0, (a, b) => a + b.n)}', '', _lsCat == ''),
-                for (final d in _localDirs)
-                  _dirChip('${d.cat.replaceFirst('av/', '')} ${d.n}', d.cat, _lsCat == d.cat, pref: true),
-              ],
-            ),
-          ),
-          if (sel != null && sel.kids.isNotEmpty)
-            SizedBox(
-              height: 42,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
-                children: [
-                  _dirChip('全部 ${sel.kids.fold<int>(0, (a, b) => a + b.n)}', sel.cat, _lsCat == sel.cat, pref: true),
-                  for (final k in sel.kids.take(30))
-                    _dirChip('${k.name.length > 10 ? '${k.name.substring(0, 10)}…' : k.name} ${k.n}', k.cat, _lsCat == k.cat),
-                ],
-              ),
-            ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(15, 8, 15, 0),
-            child: Text(
-              '当前：${_lsCat.isEmpty ? '全部' : _lsCat.replaceFirst('av/', '').replaceAll('/', ' / ')} · ${_items.length} 个视频',
-              style: const TextStyle(fontSize: 10, color: AppColors.text3),
-            ),
-          ),
-          Expanded(child: _body(s)),
-        ],
-      );
-    }
+    if (_isRecFeed) return _recFeedBody(s);
     return _body(s);
   }
 
-  Widget _dirChip(String label, String cat, bool on, {bool pref = false}) {
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(99),
-        onTap: () {
+  Widget _recFeedBody(SourceDef s) {
+    if (_loading) return const Center(child: CupertinoActivityIndicator(radius: 14));
+    if (_error) return _errorView();
+    if (_items.isEmpty) return const Center(child: Text('这个源暂时没有数据', style: TextStyle(fontSize: 13, color: AppColors.text3)));
+    return DyFeedPage(
+      key: ValueKey('source-rec-feed-${s.key}'),
+      source: s,
+      items: _items,
+      initialIndex: 0,
+      embedded: true,
+      onLoadMore: _onFeedLoadMore,
+    );
+  }
+
+  Widget _errorView() {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.cloud_off_rounded, size: 36, color: AppColors.text3),
+          const SizedBox(height: 10),
+          const Text('加载失败，请检查 MediaHub 服务', style: TextStyle(fontSize: 13, color: AppColors.text2)),
+          const SizedBox(height: 12),
+          CupertinoButton.filled(
+            onPressed: () => _load(reset: true),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+            color: AppColors.brand,
+            child: const Text('重试', style: TextStyle(fontSize: 13)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 本地短片分类条（v5.1）：复用 CatBar；第一行目录、选中目录后出第二行子目录，
+  /// 父分组高亮不丢（用 _lsParentCat 独立记录，选二级不再让父目录行消失）。
+  Widget _localCatBars() {
+    if (_localDirs.isEmpty) return const SizedBox.shrink();
+    final total = _localDirs.fold<int>(0, (a, b) => a + b.n);
+    final parent = _localDirs.where((d) => d.cat == _lsParentCat).firstOrNull;
+    Widget bar(List<CatBarItem> items, ValueChanged<String> onSelect, String prefix) => CatBar(
+          keyPrefix: prefix,
+          items: items,
+          onSelect: onSelect,
+        );
+    String dirLabel(LocalDir d) {
+      final n = d.name.trim().isNotEmpty ? d.name.trim() : d.cat.replaceFirst('av/', '');
+      return '$n ${d.n}';
+    }
+
+    final rows = <Widget>[
+      bar(
+        [
+          CatBarItem('__all__', '全部 $total', selected: _lsCat.isEmpty),
+          for (final d in _localDirs)
+            CatBarItem(d.cat, dirLabel(d), selected: _lsCat.isNotEmpty && _lsParentCat == d.cat),
+        ],
+        (key) {
           setState(() {
-            _lsCat = cat;
-            _lsPref = pref;
+            if (key == '__all__') {
+              _lsCat = '';
+              _lsParentCat = '';
+              _lsPref = _tab == 'rec';
+            } else {
+              _lsCat = key;
+              _lsParentCat = key;
+              _lsPref = true;
+            }
           });
           if (_scrollController.hasClients) _scrollController.jumpTo(0);
           _load(reset: true);
         },
-        child: Container(
-          height: 26,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: on ? AppColors.brand : Colors.white,
-            borderRadius: BorderRadius.circular(99),
-            border: Border.all(color: on ? AppColors.brand : AppColors.border),
-          ),
-          child: Text(label, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: on ? Colors.white : AppColors.text2)),
-        ),
+        'local-cat',
       ),
-    );
+    ];
+    if (parent != null && parent.kids.isNotEmpty) {
+      final kidsTotal = parent.kids.fold<int>(0, (a, b) => a + b.n);
+      rows.add(bar(
+        [
+          CatBarItem('${parent.cat}::all', '全部 $kidsTotal', selected: _lsCat == parent.cat),
+          for (final k in parent.kids.take(30))
+            CatBarItem(k.cat, dirLabel(k), selected: _lsCat == k.cat),
+        ],
+        (key) {
+          setState(() {
+            _lsParentCat = parent.cat;
+            if (key == '${parent.cat}::all') {
+              _lsCat = parent.cat;
+              _lsPref = true;
+            } else {
+              _lsCat = key;
+              _lsPref = false;
+            }
+          });
+          if (_scrollController.hasClients) _scrollController.jumpTo(0);
+          _load(reset: true);
+        },
+        'local-kid',
+      ));
+    }
+    return Column(mainAxisSize: MainAxisSize.min, children: rows);
   }
 
   Widget _body(SourceDef s) {
@@ -590,63 +679,6 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
           final it = _items[i];
           return MediaCard(item: it, src: s.key, videoRatio: video, onTap: () => _open(it));
         },
-      ),
-    );
-  }
-
-  Widget _bottomActions(SourceDef s) {
-    final acts = s.actions.where((a) => a != '筛选').toList();
-    final _iconMap = {
-      '收藏': Icons.bookmark_border_rounded,
-      '我的': Icons.person_outline_rounded,
-      '下载': Icons.download_outlined,
-      '筛选': Icons.tune_rounded,
-    };
-    final icons = [for (final a in acts) _iconMap[a] ?? Icons.circle_outlined];
-    return SafeArea(
-      top: false,
-      minimum: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-      child: Container(
-        height: 58,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: .86),
-          borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: const Color(0x14000000)),
-          boxShadow: const [BoxShadow(color: Color(0x16081A16), blurRadius: 22, offset: Offset(0, 8))],
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
-          children: [
-            for (var i = 0; i < acts.length && i < 3; i++)
-              InkWell(
-                borderRadius: BorderRadius.circular(14),
-                onTap: () => _onAction(i < 3 ? acts[i] : ''),
-                child: SizedBox(
-                  width: 76,
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Container(
-                        width: i == 0 ? 32 : 26,
-                        height: i == 0 ? 32 : 26,
-                        decoration: BoxDecoration(
-                          color: i == 0 ? AppColors.brand : Colors.transparent,
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(icons[i], size: i == 0 ? 17 : 18, color: i == 0 ? Colors.white : AppColors.text2),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        i < 3 ? acts[i] : '',
-                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: i == 0 ? AppColors.brand : AppColors.text2),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-          ],
-        ),
       ),
     );
   }

@@ -6,7 +6,49 @@ import '../data/sources.dart';
 import '../models/models.dart';
 import '../theme/tokens.dart';
 import '../widgets/download_job_row.dart';
+import '../widgets/route_image.dart';
 import 'detail_page.dart';
+
+/// 洗版来源 tag（API 新字段 src）：mt→馒头 / 98→98堂 / 空→不显示。
+String washSrcTag(String src) {
+  switch (src.trim()) {
+    case 'mt':
+      return '馒头';
+    case '98':
+      return '98堂';
+    default:
+      return '';
+  }
+}
+
+/// 洗版状态中文映射。
+String washStatusText(String status) {
+  switch (status.trim()) {
+    case 'pending':
+      return '待洗版';
+    case 'downloading':
+      return '洗版中';
+    case 'done':
+      return '已洗版';
+    default:
+      return status.trim();
+  }
+}
+
+double washProgressValue(String status, num pct) {
+  if (status == 'done') return 1;
+  if (status == 'downloading') return (pct.toDouble() / 100).clamp(0.0, 1.0);
+  return 0;
+}
+
+String washPctText(String status, num pct) {
+  if (status == 'done') return '100%';
+  if (status == 'downloading') {
+    final v = pct.toDouble();
+    return '${v == v.roundToDouble() ? v.toInt() : v}%';
+  }
+  return '0%';
+}
 
 void _openRowDetail(BuildContext context, String srcKey, String vid, String title) {
   if (srcKey.isEmpty || vid.isEmpty) return;
@@ -383,33 +425,110 @@ class _WashPageState extends State<WashPage> {
               separatorBuilder: (_, __) => const SizedBox(height: 8),
               itemBuilder: (_, i) {
                 final it = _items[i];
+                final id = '${it['id'] ?? ''}';
+                final status = '${it['status'] ?? 'pending'}'.trim();
+                final pct = num.tryParse('${it['pct'] ?? 0}') ?? 0;
+                final cover = MediaHubApi.coverUrl(
+                  'av',
+                  {'cover': '${it['cover'] ?? ''}', 'id': '${it['vid'] ?? id}'},
+                  w: 320,
+                );
+                final srcTag = washSrcTag('${it['src'] ?? ''}');
                 return Container(
-                  padding: const EdgeInsets.all(13),
+                  key: ValueKey('wash-row-$id'),
+                  padding: const EdgeInsets.all(11),
                   decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), border: Border.all(color: AppColors.border)),
                   child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: SizedBox(
+                          width: 112,
+                          child: AspectRatio(
+                            aspectRatio: 16 / 9,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                Container(color: const Color(0xFFE3EBE8)),
+                                if (cover.isNotEmpty)
+                                  RouteImage(
+                                    src: 'av',
+                                    url: cover,
+                                    fit: BoxFit.cover,
+                                    cacheWidth: 320,
+                                    errorWidget: const Center(child: Icon(Icons.image_not_supported_outlined, color: AppColors.text3, size: 18)),
+                                  )
+                                else
+                                  const Center(child: Icon(Icons.movie_outlined, color: AppColors.text3, size: 22)),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('${it['code'] ?? it['id']} · ${it['actor'] ?? ''}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                            Text('${it['code'] ?? id} · ${it['actor'] ?? ''}',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, height: 1.3)),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                if (srcTag.isNotEmpty) ...[
+                                  Container(
+                                    key: ValueKey('wash-src-$id'),
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.brand50,
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border.all(color: AppColors.brand.withValues(alpha: .25)),
+                                    ),
+                                    child: Text(srcTag, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: AppColors.brand)),
+                                  ),
+                                  const SizedBox(width: 6),
+                                ],
+                                Text(washStatusText(status), style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.text2)),
+                                const Spacer(),
+                                Text(washPctText(status, pct), style: const TextStyle(fontSize: 11, color: AppColors.text2, fontWeight: FontWeight.w600)),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(99),
+                              child: LinearProgressIndicator(
+                                key: ValueKey('wash-progress-$id'),
+                                value: washProgressValue(status, pct),
+                                minHeight: 5,
+                                backgroundColor: const Color(0xFFE7EEEB),
+                                color: status == 'done' ? AppColors.brand : AppColors.accent,
+                              ),
+                            ),
                             const SizedBox(height: 4),
-                            Text('${it['status'] ?? ''} · ${it['pct'] ?? 0}%', style: const TextStyle(fontSize: 11, color: AppColors.text2)),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton(
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                  minimumSize: const Size(0, 30),
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                onPressed: () async {
+                                  try {
+                                    final r = await MediaHubApi.instance.washOne(int.tryParse(id) ?? 0);
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r['ok'] == true ? '已推送洗版下载' : '${r['msg'] ?? '无法洗版'}')));
+                                    }
+                                  } catch (_) {}
+                                },
+                                child: const Text('洗版', style: TextStyle(fontSize: 11)),
+                              ),
+                            ),
                           ],
                         ),
-                      ),
-                      TextButton(
-                        onPressed: () => _openRowDetail(context, '${it['src'] ?? 'av'}', '${it['vid'] ?? it['id'] ?? ''}', '${it['title'] ?? '${it['code'] ?? ''}'}'),
-                        child: const Text('详情', style: TextStyle(fontSize: 11)),
-                      ),
-                      TextButton(
-                        onPressed: () async {
-                          try {
-                            final r = await MediaHubApi.instance.washOne(int.tryParse('${it['id']}') ?? 0);
-                            if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r['ok'] == true ? '已推送洗版下载' : '${r['msg'] ?? '无法洗版'}')));
-                          } catch (_) {}
-                        },
-                        child: const Text('洗版', style: TextStyle(fontSize: 11)),
                       ),
                     ],
                   ),

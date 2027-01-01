@@ -16,6 +16,10 @@ class DiskImageCache {
 
   /// 测试可注入目录；为空时用 App Cache/mh_img。
   static String? dirOverride;
+  /// 测试可注入 HTTP client 工厂（生产为空，走默认 http.Client）。
+  static http.Client Function()? clientFactory;
+  /// 测试开关：跳过真实磁盘读写（widget 测试里 FakeAsync 下文件 IO 会挂住）。
+  static bool skipDisk = false;
 
   static void configureMaxBytes(int bytes) {
     if (bytes > 0) maxBytes = bytes;
@@ -31,7 +35,26 @@ class DiskImageCache {
     return h.toRadixString(16).padLeft(16, '0');
   }
 
+  /// 图片魔数校验（JPEG/PNG/GIF/WEBP）：拦截错误页/文本/HTML 被当图片缓存。
+  static bool isValidImageBytes(Uint8List b) {
+    if (b.length < 3) return false;
+    // JPEG FF D8 FF
+    if (b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) return true;
+    // PNG 89 50 4E 47
+    if (b.length >= 8 && b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) return true;
+    // GIF 47 49 46
+    if (b.length >= 6 && b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46) return true;
+    // WEBP: RIFF....WEBP
+    if (b.length >= 12 &&
+        b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x46 &&
+        b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42 && b[11] == 0x50) {
+      return true;
+    }
+    return false;
+  }
+
   static Future<Directory?> _dir({bool create = false}) async {
+    if (skipDisk) return null;
     try {
       String base;
       if (dirOverride != null) {
@@ -59,7 +82,11 @@ class DiskImageCache {
       final f = await _file(src, url, w);
       if (f == null || !await f.exists()) return null;
       final bytes = await f.readAsBytes();
-      if (bytes.isEmpty) return null;
+      if (bytes.isEmpty || !isValidImageBytes(bytes)) {
+        // 非法缓存（错误页/半截文件）直接删掉当 miss，触发重新下载
+        try { await f.delete(); } catch (_) {}
+        return null;
+      }
       // 触达 LRU：刷新修改时间
       try {
         await f.setLastModified(DateTime.now());
@@ -71,7 +98,7 @@ class DiskImageCache {
   }
 
   static Future<void> put(String src, String url, Uint8List bytes, {int? w}) async {
-    if (bytes.isEmpty) return;
+    if (bytes.isEmpty || !isValidImageBytes(bytes)) return;
     try {
       final f = await _file(src, url, w, createDir: true);
       if (f == null) return;
@@ -82,26 +109,42 @@ class DiskImageCache {
     } catch (_) {}
   }
 
+  /// 删除某 (src,url,w) 的缓存文件（解码失败/缓存自愈用）。
+  static Future<bool> delete(String src, String url, {int? w}) async {
+    try {
+      final f = await _file(src, url, w);
+      if (f == null || !await f.exists()) return false;
+      await f.delete();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 优先磁盘，miss 时下载并落盘（单个请求超时 10s，失败返回 null 交给上层回退代理路由）。
+  /// [bypassCache] 为 true 时跳过磁盘读取（解码失败自动重试一次用）。
   static Future<Uint8List?> getOrFetch(
     String src,
     String url, {
     int? w,
     http.Client? client,
     Duration timeout = const Duration(seconds: 10),
+    bool bypassCache = false,
   }) async {
-    final hit = await get(src, url, w: w);
+    final hit = bypassCache ? null : await get(src, url, w: w);
     if (hit != null) return hit;
-    final c = client ?? http.Client();
+    final own = client == null;
+    final c = client ?? (clientFactory != null ? clientFactory!() : http.Client());
     try {
       final resp = await c.get(Uri.parse(url)).timeout(timeout);
       if (resp.statusCode >= 200 && resp.statusCode < 300 && resp.bodyBytes.isNotEmpty) {
+        if (!isValidImageBytes(resp.bodyBytes)) return null;
         await put(src, url, resp.bodyBytes, w: w);
         return resp.bodyBytes;
       }
     } catch (_) {
     } finally {
-      if (client == null) {
+      if (own) {
         try { c.close(); } catch (_) {}
       }
     }
@@ -173,6 +216,8 @@ class DiskImageCache {
 
   static void resetForTest() {
     dirOverride = null;
+    clientFactory = null;
+    skipDisk = false;
     maxBytes = defaultMaxBytes;
   }
 }

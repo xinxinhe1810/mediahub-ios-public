@@ -12,12 +12,24 @@ import '../widgets/confirm_unlike.dart';
 import '../widgets/route_image.dart';
 import '../widgets/media_card.dart';
 import '../widgets/privacy_eye.dart';
+import 'detail_page.dart';
 
 class DyFeedPage extends StatefulWidget {
   final SourceDef source;
   final List<MediaItem> items;
   final int initialIndex;
-  const DyFeedPage({super.key, required this.source, required this.items, required this.initialIndex});
+  /// 嵌入单源页（v5.1）：隐藏返回按钮、不自带 Scaffold，只保留竖向翻页/喜欢/详情跳转。
+  final bool embedded;
+  /// 快滑到底时通知外层续拉下一页。
+  final VoidCallback? onLoadMore;
+  const DyFeedPage({
+    super.key,
+    required this.source,
+    required this.items,
+    required this.initialIndex,
+    this.embedded = false,
+    this.onLoadMore,
+  });
 
   @override
   State<DyFeedPage> createState() => _DyFeedPageState();
@@ -145,20 +157,21 @@ class _DyFeedPageState extends State<DyFeedPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: Stack(
-        children: [
-          PageView.builder(
-            controller: _pageController,
-            scrollDirection: Axis.vertical,
-            itemCount: widget.items.length,
-            onPageChanged: (i) {
+    final content = Stack(
+      children: [
+        PageView.builder(
+          controller: _pageController,
+          scrollDirection: Axis.vertical,
+          itemCount: widget.items.length,
+          onPageChanged: (i) {
               _pauseAllExcept(i);
               setState(() => _index = i);
               _ensure(i, play: true);
               _ensure(i + 1);
               _disposeFar(i);
+              if (widget.onLoadMore != null && i >= widget.items.length - 2) {
+                widget.onLoadMore!();
+              }
             },
             itemBuilder: (_, i) => _FeedPage(
               item: widget.items[i],
@@ -183,13 +196,15 @@ class _DyFeedPageState extends State<DyFeedPage> {
               onLongPressStart: () => _controllers[i]?.setPlaybackSpeed(2.0),
               onLongPressEnd: () => _controllers[i]?.setPlaybackSpeed(1.0),
               onRetry: () => _ensure(i, play: true),
-            ),
-          ),
-          Positioned(
-            right: 8,
-            top: MediaQuery.of(context).padding.top + 4,
-            child: const PrivacyEyeButton(dark: true),
-          ),
+              onDetail: () => _openDetail(i),
+        ),
+        ),
+        Positioned(
+          right: 8,
+          top: MediaQuery.of(context).padding.top + 4,
+          child: const PrivacyEyeButton(dark: true),
+        ),
+        if (!widget.embedded)
           Positioned(
             left: 8,
             top: MediaQuery.of(context).padding.top + 4,
@@ -201,9 +216,17 @@ class _DyFeedPageState extends State<DyFeedPage> {
               ),
             ),
           ),
-        ],
-      ),
+      ],
     );
+    if (widget.embedded) return content;
+    return Scaffold(backgroundColor: Colors.black, body: content);
+  }
+
+  void _openDetail(int i) {
+    if (i < 0 || i >= widget.items.length) return;
+    Navigator.of(context).push(CupertinoPageRoute(
+      builder: (_) => DetailPage(source: widget.source, item: widget.items[i]),
+    ));
   }
 }
 
@@ -218,6 +241,7 @@ class _FeedPage extends StatelessWidget {
   final VoidCallback onLongPressStart;
   final VoidCallback onLongPressEnd;
   final VoidCallback onRetry;
+  final VoidCallback onDetail;
 
   const _FeedPage({
     required this.item,
@@ -230,11 +254,12 @@ class _FeedPage extends StatelessWidget {
     required this.onLongPressStart,
     required this.onLongPressEnd,
     required this.onRetry,
+    required this.onDetail,
   });
 
   @override
   Widget build(BuildContext context) {
-    final img = MediaHubApi.imageUrl(item.cover);
+    final img = MediaHubApi.coverUrl(item.src.isNotEmpty ? item.src : 'dy', item);
     final c = controller;
     final ready = c != null && c.value.isInitialized && !c.value.hasError;
     final playing = ready && c.value.isPlaying;
@@ -294,7 +319,7 @@ class _FeedPage extends StatelessWidget {
               children: [
                 _sideAction(Icons.favorite_rounded, liked ? '已喜欢' : '喜欢', liked ? AppColors.accent : Colors.white, onTap: onDoubleTap),
                 const SizedBox(height: 18),
-
+                _sideAction(Icons.info_outline_rounded, '详情', Colors.white, onTap: onDetail),
               ],
             ),
           ),

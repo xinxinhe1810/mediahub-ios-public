@@ -226,6 +226,19 @@ class _DetailPageState extends State<DetailPage> {
     final targetEp = ep > 0 ? ep : 1;
     final line = d.lines.isNotEmpty ? d.lines[_lineIdx.clamp(0, d.lines.length - 1)] : const <String, String>{};
     final lineId = line['id'] ?? '';
+    // v5.1: 命中内存 playInfo 缓存时直接把 url/headers/route 交给播放器（即播分支），
+    // 不再进解析态；未命中仍由 PlayerPage 页内解析。
+    final manual = RoutePrefs.videoSync(widget.source.key);
+    final epidNow = _epidFor(d, targetEp, lineId);
+    final cached = MediaHubApi.cachedPlayInfo(
+      widget.source.key,
+      _vid,
+      ep: targetEp,
+      epid: epidNow.isEmpty ? null : epidNow,
+      forceProxy: manual == 'proxy',
+      forceDirect: manual == 'direct',
+      forceClient: manual == 'client',
+    );
     // 点播放：隐藏临时 tag，播放器直接复用已缓存的 playInfo / 已预热的首片缓存
     _preloadReadyTimer?.cancel();
     _preloadFadeTimer?.cancel();
@@ -236,7 +249,8 @@ class _DetailPageState extends State<DetailPage> {
     // v4.4: 立即 push 播放器（loading 骨架在播放器内展示），解析 playInfo 交给 PlayerPage，
     // 不再 await 完再跳转，避免点播放 1~2 秒无反馈。解析失败在播放器内重试/换线路。
     final res = await Navigator.of(context).push<dynamic>(fadeScaleRoute(PlayerPage(
-      url: '',
+      url: cached?.url ?? '',
+      headers: cached?.headers ?? const {},
       title: d.title,
       sourceName: widget.source.name,
       src: widget.source.key,
@@ -245,13 +259,14 @@ class _DetailPageState extends State<DetailPage> {
       lineId: lineId,
       lineKey: LastRouteStore.lineKey(line),
       cover: d.cover.isNotEmpty ? d.cover : widget.item.cover,
-      route: RoutePrefs.videoSync(widget.source.key) ?? 'proxy',
+      route: cached?.route ?? RoutePrefs.videoSync(widget.source.key) ?? 'proxy',
       initialEp: targetEp,
       episodes: d.eps,
       doneEps: _doneEps,
     )));
     if (!mounted) return;
     // v4.3: 记住播放器里切到的集（_curEp），播完连播开启时自动续播下一集
+    var advancedNext = false;
     if (res is Map) {
       final ep = int.tryParse('${res['ep'] ?? ''}') ?? _curEp;
       if (ep != _curEp && mounted) setState(() => _curEp = ep);
@@ -261,10 +276,15 @@ class _DetailPageState extends State<DetailPage> {
         await PlaybackSettings.ensureLoaded();
         if (PlaybackSettings.autoNext) {
           final next = DetailPage.nextEpAfter(d.eps, ep);
-          if (next != null && mounted) await _play(ep: next);
+          if (next != null && mounted) {
+            advancedNext = true;
+            await _play(ep: next);
+          }
         }
       }
     }
+    // 从播放器返回后重新预热当前集，保证再进是热的
+    if (!advancedNext && mounted) unawaited(_preloadVideo(d));
   }
 
   /// v4.6: 进详情即预加载 —— 解析 playInfo（与 PlayerPage 同 key：ep/epid/手动线路）并预热首片/首两片。
@@ -391,7 +411,10 @@ class _DetailPageState extends State<DetailPage> {
     bool showRetry = false,
   }) {
     final it = widget.item;
-    final cov = MediaHubApi.imageUrl((coverUrl ?? '').isNotEmpty ? coverUrl! : it.cover);
+    final cov = MediaHubApi.coverUrl(widget.source.key, {
+      'cover': (coverUrl ?? '').isNotEmpty ? coverUrl! : it.cover,
+      'id': it.id,
+    });
     final t = (title ?? '').trim().isNotEmpty ? title!.trim() : it.title;
     final ds = (desc ?? '').trim().isNotEmpty ? desc!.trim() : it.desc;
     final metas = <String>[
@@ -492,7 +515,10 @@ class _DetailPageState extends State<DetailPage> {
   @override
   Widget build(BuildContext context) {
     final d = _detail;
-    final cover = MediaHubApi.imageUrl((d?.cover.isNotEmpty == true ? d!.cover : widget.item.cover));
+    final cover = MediaHubApi.coverUrl(widget.source.key, {
+      'cover': d?.cover.isNotEmpty == true ? d!.cover : widget.item.cover,
+      'id': _vid,
+    });
     final siteLink = d == null ? '' : (d.sourceUrl.isNotEmpty ? d.sourceUrl : MediaHubApi.siteUrl(widget.source.key, _vid));
     // 纯图集（无视频、未锁定/未下架）：显示「图集 N 张」，不显示播放按钮
     final pureGallery = d != null && d.imgs.isNotEmpty && d.eps.isEmpty && !d.playable && !d.blocked;
