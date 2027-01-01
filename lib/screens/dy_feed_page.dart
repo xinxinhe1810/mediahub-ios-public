@@ -403,11 +403,9 @@ class _FeedPage extends StatelessWidget {
                 PrivacyBlur(sigma: 10, child: Text(item.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700, height: 1.35))),
                 const SizedBox(height: 8),
                 Text(
-                  item.author.isNotEmpty ? '@${item.author}' : '抖阴 · ${item.score.isNotEmpty ? "热度 ${item.score}" : "长按 2x 加速"}',
+                  item.author.isNotEmpty ? '@${item.author}' : '抖阴',
                   style: const TextStyle(color: Colors.white70, fontSize: 11),
                 ),
-                const SizedBox(height: 14),
-                const Text('上滑看下一条 · 左边缘右滑返回 · 点空白暂停/继续 · 双击喜欢', style: TextStyle(color: Colors.white38, fontSize: 10)),
               ],
             ),
           ),

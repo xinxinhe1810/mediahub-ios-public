@@ -6,6 +6,7 @@ import '../data/sources.dart';
 import '../models/models.dart';
 import '../theme/tokens.dart';
 import '../widgets/download_job_row.dart';
+import '../widgets/media_card.dart';
 import '../widgets/privacy_eye.dart';
 import '../widgets/route_image.dart';
 import 'author_gallery_pages.dart';
@@ -88,14 +89,18 @@ class _MePageState extends State<MePage> {
             ? '${_srcName(src)} · 完成 ${r['done'] ?? 0}/${r['total'] ?? '?'} 集${(r['failed'] ?? 0) != 0 ? ' · 失败 ${r['failed']}' : ''}'
             : _srcName(src);
     final kind = '${r['kind'] ?? ''}'.trim();
+    final type = kind.isNotEmpty ? kind : (src == 'gal' ? 'gallery' : (src == '98t' ? 'post' : 'video'));
+    final parsed = MediaItem.fromJson({...r, 'id': id, 'src': src, 'title': title, 'type': type});
     return MediaItem(
       id: id,
       title: title,
       cover: '${r['cover'] ?? ''}',
       src: src,
-      type: kind.isNotEmpty ? kind : (src == 'gal' ? 'gallery' : (src == '98t' ? 'post' : 'video')),
+      type: type,
       kind: kind,
       sub: sub,
+      imgs: parsed.imgs,
+      videos: parsed.videos,
     );
   }
 
@@ -241,6 +246,7 @@ class _MePageState extends State<MePage> {
                               itemBuilder: (_, i) {
                                 final it = _itemOf(_rows[i]);
                                 final img = MediaHubApi.coverUrl(it.src, it);
+                                final tags = imageTextTagLabels(it, it.src);
                                 return InkWell(
                                   borderRadius: BorderRadius.circular(12),
                                   onTap: () => _open(_rows[i]),
@@ -264,6 +270,7 @@ class _MePageState extends State<MePage> {
                                                     errorWidget: const SizedBox.shrink(),
                                                   ),
                                                 ),
+                                              if (tags.isNotEmpty) Positioned.fill(child: MediaCountTags(labels: tags)),
                                               Positioned(
                                                 left: 6,
                                                 bottom: 6,

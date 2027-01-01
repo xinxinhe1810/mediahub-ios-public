@@ -62,9 +62,12 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 60));
 
-      await tester.tap(find.byKey(const ValueKey('source-top-tab-tags')));
+      // 推荐模式不显示顶部分类条：先切列表再选「标签」tab
+      await tester.tap(find.byKey(const ValueKey('source-bottom-tab-list')));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 80));
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tap(find.byKey(const ValueKey('source-top-tab-tags')));
+      await tester.pumpAndSettle();
       expect(find.byType(DirectoryCard), findsNWidgets(2), reason: 't:/a: 渲染为目录卡');
       expect(find.byKey(const ValueKey('dir-card-t:gravure')), findsOneWidget);
       expect(find.byKey(const ValueKey('dir-card-a:foo')), findsOneWidget);

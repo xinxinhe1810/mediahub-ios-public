@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -7,8 +8,6 @@ import '../data/sources.dart';
 import '../models/models.dart';
 import '../services/client_resolver.dart';
 import '../theme/tokens.dart';
-import '../widgets/glass_surface.dart';
-import '../widgets/swipe_follow_pane.dart';
 import 'agg_list_page.dart';
 import 'author_gallery_pages.dart';
 import 'global_feed_page.dart';
@@ -30,11 +29,22 @@ class _HomeShellState extends State<HomeShell> {
   List<String> _groups = const [];
   List<String> _recent = [];
 
+  /// v5.8: 视频/图文/帖子（tab 1..3）用真实横向 PageView，跟手露出相邻分类真实内容。
+  final PageController _pagerCtrl = PageController(initialPage: 0);
+  bool _pagerSyncing = false;
+  int _pagerAnimSeq = 0;
+
   @override
   void initState() {
     super.initState();
     _loadRecent();
     _loadRemoteCatalog();
+  }
+
+  @override
+  void dispose() {
+    _pagerCtrl.dispose();
+    super.dispose();
   }
 
   Future<void> _loadRecent() async {
@@ -120,36 +130,81 @@ class _HomeShellState extends State<HomeShell> {
 
   void _goTab(int i) {
     if (i < 0 || i >= _tabCount || i == _tab) return;
+    if (i >= 1 && i <= 3) {
+      setState(() => _tab = i);
+      _animatePagerTo(i - 1);
+      return;
+    }
     setState(() => _tab = i);
   }
 
-  /// 底栏四个内容 tab（推荐/视频/图文/帖子）跟手横滑切换；「我的」不参与横滑（v4.9）。
-  void _swipeTab(int dir) {
-    if (_tab < 0 || _tab > 3) return;
-    final next = _tab + dir;
-    if (next < 0 || next > 3) return;
-    _goTab(next);
+  void _animatePagerTo(int page) {
+    final seq = ++_pagerAnimSeq;
+    _pagerSyncing = true;
+    void clear() {
+      if (seq == _pagerAnimSeq) _pagerSyncing = false;
+    }
+    if (_pagerCtrl.hasClients) {
+      final cur = _pagerCtrl.page?.round() ?? _pagerCtrl.initialPage;
+      if (cur == page) {
+        clear();
+        return;
+      }
+      _pagerCtrl
+          .animateToPage(page, duration: const Duration(milliseconds: 180), curve: Curves.easeOutCubic)
+          .whenComplete(clear);
+    } else {
+      clear();
+    }
+    // 动画被手势打断时 TickerFuture 可能不结束，兜底复位同步标记。
+    Future.delayed(const Duration(milliseconds: 320), clear);
   }
+
+  /// PageView 跟手滑动结束：底部 tab 选中态同步到落点页（1..3）。
+  void _onPagerChanged(int i) {
+    if (_pagerSyncing) return;
+    final t = i + 1;
+    if (t < 1 || t > 3 || t == _tab) return;
+    setState(() => _tab = t);
+  }
+
+  Widget _listPager() {
+    return PageView(
+      key: const ValueKey('home-list-pager'),
+      controller: _pagerCtrl,
+      allowImplicitScrolling: true,
+      physics: const ClampingScrollPhysics(),
+      dragStartBehavior: DragStartBehavior.down,
+      onPageChanged: _onPagerChanged,
+      children: [
+        _KeepAlivePage(
+          child: AggListPage(kind: 'videos', onOpenSources: _pickSource, onSearch: _openSearch),
+        ),
+        _KeepAlivePage(
+          child: AggListPage(kind: 'images', onOpenSources: _pickSource, onSearch: _openSearch),
+        ),
+        _KeepAlivePage(
+          child: AggListPage(kind: 'posts', onOpenSources: _pickSource, onSearch: _openSearch),
+        ),
+      ],
+    );
+  }
+
+  int get _stackIndex => _tab == 0 ? 0 : (_tab == 4 ? 2 : 1);
 
   @override
   Widget build(BuildContext context) {
     return AppStatusBar(
       light: _tab == 0,
       child: Scaffold(
-      body: SwipeFollowPane(
-        canSwipePrev: _tab > 0 && _tab <= 3,
-        canSwipeNext: _tab >= 0 && _tab < 3,
-        onSwipe: _swipeTab,
-        child: IndexedStack(
-          index: _tab,
-          children: [
-            GlobalFeedPage(onOpenSources: _pickSource, onSearch: _openSearch, active: _tab == 0),
-            AggListPage(kind: 'videos', onOpenSources: _pickSource, onSearch: _openSearch),
-            AggListPage(kind: 'images', onOpenSources: _pickSource, onSearch: _openSearch),
-            AggListPage(kind: 'posts', onOpenSources: _pickSource, onSearch: _openSearch),
-            const MePage(),
-          ],
-        ),
+      // v5.8: 推荐流（tab 0）与「我的」（tab 4）不参与横滑；列表 1..3 用真实 PageView。
+      body: IndexedStack(
+        index: _stackIndex,
+        children: [
+          GlobalFeedPage(onOpenSources: _pickSource, onSearch: _openSearch, active: _tab == 0),
+          _listPager(),
+          const MePage(),
+        ],
       ),
       bottomNavigationBar: Container(
         decoration: const BoxDecoration(
@@ -177,6 +232,26 @@ class _HomeShellState extends State<HomeShell> {
       ),
       ),
     );
+  }
+}
+
+/// PageView 页保活：滑出缓存窗口后保留分类页状态（滚动位置/已加载分页）。
+class _KeepAlivePage extends StatefulWidget {
+  final Widget child;
+  const _KeepAlivePage({required this.child});
+
+  @override
+  State<_KeepAlivePage> createState() => _KeepAlivePageState();
+}
+
+class _KeepAlivePageState extends State<_KeepAlivePage> with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
   }
 }
 

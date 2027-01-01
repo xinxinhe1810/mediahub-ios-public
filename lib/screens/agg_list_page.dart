@@ -18,9 +18,7 @@ class AggListPage extends StatefulWidget {
   final String kind; // videos | images | posts
   final VoidCallback? onOpenSources;
   final VoidCallback? onSearch;
-  const AggListPage({super.key, required this.kind, this.onOpenSources, this.onSearch, this.onSwipe});
-  /// 左右滑动切换相邻聚合 tab（-1 上一个 / +1 下一个）。
-  final ValueChanged<int>? onSwipe;
+  const AggListPage({super.key, required this.kind, this.onOpenSources, this.onSearch});
 
   @override
   State<AggListPage> createState() => _AggListPageState();
@@ -101,6 +99,26 @@ class _AggListPageState extends State<AggListPage> {
     if (mounted) setState(() {});
   }
 
+  /// 后端 /api/agg/filters 每个 tab 可能带二级分类 cats（[{id,name}]）。
+  /// 以 name 作为条件值（src:tab:cat）；兼容字符串/缺字段。
+  static List<Map<String, String>> _tabCats(dynamic tab) {
+    if (tab is! Map) return const [];
+    final raw = tab['cats'];
+    if (raw is! List) return const [];
+    final out = <Map<String, String>>[];
+    for (final e in raw) {
+      if (e is Map) {
+        final name = '${e['name'] ?? e['label'] ?? e['title'] ?? e['id'] ?? ''}'.trim();
+        if (name.isEmpty) continue;
+        out.add({'id': '${e['id'] ?? name}', 'name': name});
+      } else {
+        final name = '$e'.trim();
+        if (name.isNotEmpty) out.add({'id': name, 'name': name});
+      }
+    }
+    return out;
+  }
+
   Future<void> _initFilters() async {
     final cat = await MediaHubApi.instance.aggFilters(_apiKind);
     var saved = <String>[];
@@ -110,7 +128,17 @@ class _AggListPageState extends State<AggListPage> {
     } catch (_) {}
     if (!mounted) return;
     final valid = <String>{};
-    for (final s in cat) for (final t in ((s['tabs'] is List) ? s['tabs'] as List : const [])) { if (t is Map) valid.add('${s['src']}:${t['key']}'); }
+    for (final s in cat) {
+      final src = '${s['src']}';
+      for (final t in (s['tabs'] is List ? s['tabs'] as List : const [])) {
+        if (t is! Map) continue;
+        final tabKey = '${t['key']}';
+        valid.add('$src:$tabKey');
+        for (final c in _tabCats(t)) {
+          valid.add('$src:$tabKey:${c['name']}');
+        }
+      }
+    }
     saved = saved.where(valid.contains).toList();
     setState(() { _catalog = cat; _filters = saved; _filtersReady = true; });
     _load(reset: true);
@@ -134,7 +162,7 @@ class _AggListPageState extends State<AggListPage> {
           if (_srcFilter != null && '${raw['src']}' != _srcFilter) continue;
           final s = Map<String, dynamic>.from(raw);
           final tabs = ((s['tabs'] is List) ? s['tabs'] as List : const []).whereType<Map>().map((t) => Map<String, dynamic>.from(t)).toList();
-          final hay = '${s['name'] ?? ''} ${s['src'] ?? ''} ${tabs.map((t) => '${t['label'] ?? ''} ${t['key'] ?? ''}').join(' ')}'.toLowerCase();
+          final hay = '${s['name'] ?? ''} ${s['src'] ?? ''} ${tabs.map((t) => '${t['label'] ?? ''} ${t['key'] ?? ''} ${_tabCats(t).map((c) => c['name']).join(' ')}').join(' ')}'.toLowerCase();
           if (q.isEmpty || hay.contains(q)) rows.add({...s, 'tabs': tabs});
         }
         return SafeArea(
@@ -175,7 +203,12 @@ class _AggListPageState extends State<AggListPage> {
                           Builder(builder: (_) {
                             final src = '${s['src']}';
                             final tabs = s['tabs'] as List;
-                            final sel = tabs.where((t) => temp.contains('$src:${t['key']}')).length;
+                            var total = 0;
+                            for (final t in tabs) {
+                              total += 1;
+                              if (t is Map) total += _tabCats(t).length;
+                            }
+                            final sel = temp.where((f) => f.startsWith('$src:')).length;
                             final open = q.isNotEmpty || expanded.contains(src);
                             return Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -187,27 +220,79 @@ class _AggListPageState extends State<AggListPage> {
                                     padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
                                     child: Row(children: [
                                       Expanded(child: Text('${s['name'] ?? src}', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600))),
-                                      Text('$sel/${tabs.length}', style: const TextStyle(fontSize: 11, color: AppColors.text3)),
+                                      Text('$sel/$total', style: const TextStyle(fontSize: 11, color: AppColors.text3)),
                                       const SizedBox(width: 6),
                                       Icon(open ? Icons.expand_more : Icons.chevron_right, size: 20, color: AppColors.text3),
                                     ]),
                                   ),
                                 ),
                                 if (open)
-                                  Wrap(
-                                    spacing: 8,
-                                    runSpacing: 8,
-                                    children: [
-                                      for (final t in tabs)
-                                        FilterChip(
-                                          label: Text('${t['label'] ?? t['key']}', style: const TextStyle(fontSize: 11)),
-                                          selected: temp.contains('$src:${t['key']}'),
-                                          onSelected: (v) => setSheet(() {
-                                            final k = '$src:${t['key']}';
-                                            if (v) { if (!temp.contains(k)) temp.add(k); } else { temp.remove(k); }
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 4, bottom: 6),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        for (final t in tabs) ...[
+                                          Builder(builder: (_) {
+                                            final tabKey = '${t['key']}';
+                                            final tk = '$src:$tabKey';
+                                            final cats = _tabCats(t);
+                                            final hasCatSel = temp.any((f) => f.startsWith('$tk:'));
+                                            final tabSel = temp.contains(tk) || hasCatSel;
+                                            return Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                Wrap(
+                                                  spacing: 8,
+                                                  runSpacing: 8,
+                                                  children: [
+                                                    FilterChip(
+                                                      key: ValueKey('agg-filter-tab-$src-$tabKey'),
+                                                      label: Text('${t['label'] ?? tabKey}', style: const TextStyle(fontSize: 11)),
+                                                      selected: tabSel,
+                                                      onSelected: (v) => setSheet(() {
+                                                        if (tabSel) {
+                                                          temp.remove(tk);
+                                                          temp.removeWhere((f) => f.startsWith('$tk:'));
+                                                        } else if (!temp.contains(tk)) {
+                                                          temp.add(tk);
+                                                        }
+                                                      }),
+                                                    ),
+                                                  ],
+                                                ),
+                                                if (cats.isNotEmpty)
+                                                  Padding(
+                                                    padding: const EdgeInsets.only(top: 6, left: 10),
+                                                    child: Wrap(
+                                                      spacing: 6,
+                                                      runSpacing: 6,
+                                                      children: [
+                                                        for (final c in cats)
+                                                          FilterChip(
+                                                            key: ValueKey('agg-filter-cat-$src-$tabKey-${c['name']}'),
+                                                            label: Text(c['name']!, style: const TextStyle(fontSize: 11)),
+                                                            selected: temp.contains('$tk:${c['name']}'),
+                                                            onSelected: (v) => setSheet(() {
+                                                              final ck = '$tk:${c['name']}';
+                                                              if (v) {
+                                                                temp.remove(tk);
+                                                                if (!temp.contains(ck)) temp.add(ck);
+                                                              } else {
+                                                                temp.remove(ck);
+                                                              }
+                                                            }),
+                                                          ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                              ],
+                                            );
                                           }),
-                                        ),
-                                    ],
+                                          const SizedBox(height: 6),
+                                        ],
+                                      ],
+                                    ),
                                   ),
                               ],
                             );
@@ -386,76 +471,74 @@ class _AggListPageState extends State<AggListPage> {
                 ],
               ),
             ),
-            if (srcs.isNotEmpty)
-              SizedBox(
-                height: 38,
-                child: ListView.separated(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  scrollDirection: Axis.horizontal,
-                  itemCount: srcs.length + 1,
-                  separatorBuilder: (_, __) => const SizedBox(width: 6),
-                  itemBuilder: (_, i) {
-                    final key = i == 0 ? null : srcs[i - 1];
-                    final on = key == _srcFilter;
-                    final name = key == null ? '全部来源' : (findSource(key)?.name ?? key);
-                    return ChoiceChip(
-                      label: Text(name, style: TextStyle(fontSize: 11, color: on ? Colors.white : AppColors.text2)),
-                      selected: on,
-                      selectedColor: AppColors.brand,
-                      backgroundColor: Colors.white,
-                      side: BorderSide(color: on ? AppColors.brand : AppColors.border),
-                      showCheckmark: false,
-                      onSelected: (_) => _setSourceFilter(key),
-                    );
-                  },
-                ),
-              ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
-              child: Row(children: [
-                ActionChip(
-                  backgroundColor: Colors.white,
-                  side: const BorderSide(color: AppColors.border),
-                  label: Text(activeFilters.isEmpty ? '筛选' : '筛选（${activeFilters.length}）', style: const TextStyle(fontSize: 11, color: AppColors.text2)),
-                  onPressed: _openFilters,
-                ),
-                if (activeFilters.isNotEmpty) ...[
-                  const SizedBox(width: 8),
+            SizedBox(
+              height: 44,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: srcs.isEmpty
+                        ? const SizedBox.shrink()
+                        : ListView.separated(
+                            padding: const EdgeInsets.fromLTRB(14, 5, 8, 5),
+                            scrollDirection: Axis.horizontal,
+                            itemCount: srcs.length + 1,
+                            separatorBuilder: (_, __) => const SizedBox(width: 6),
+                            itemBuilder: (_, i) {
+                              final key = i == 0 ? null : srcs[i - 1];
+                              final on = key == _srcFilter;
+                              final name = key == null ? '全部来源' : (findSource(key)?.name ?? key);
+                              return ChoiceChip(
+                                label: Text(name, style: TextStyle(fontSize: 11, color: on ? Colors.white : AppColors.text2)),
+                                selected: on,
+                                selectedColor: AppColors.brand,
+                                backgroundColor: Colors.white,
+                                side: BorderSide(color: on ? AppColors.brand : AppColors.border),
+                                showCheckmark: false,
+                                onSelected: (_) => _setSourceFilter(key),
+                              );
+                            },
+                          ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: InkWell(
+                      key: const ValueKey('agg-filter-btn'),
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: _openFilters,
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            Icon(Icons.tune_rounded, size: 20, color: activeFilters.isNotEmpty ? AppColors.brand : AppColors.text2),
+                            if (activeFilters.isNotEmpty)
+                              Positioned(
+                                right: 5,
+                                top: 5,
+                                child: Container(
+                                  key: const ValueKey('agg-filter-badge'),
+                                  constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+                                  padding: const EdgeInsets.symmetric(horizontal: 3),
+                                  alignment: Alignment.center,
+                                  decoration: const BoxDecoration(color: AppColors.brand, shape: BoxShape.circle),
+                                  child: Text(
+                                    activeFilters.length > 99 ? '99' : '${activeFilters.length}',
+                                    style: const TextStyle(fontSize: 9, height: 1.1, fontWeight: FontWeight.w700, color: Colors.white),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
-              ]),
-            ),
-            if (activeFilters.isNotEmpty)
-              SizedBox(
-                height: 34,
-                child: ListView.separated(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  scrollDirection: Axis.horizontal,
-                  itemCount: activeFilters.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: 6),
-                  itemBuilder: (_, i) {
-                    final k = activeFilters[i];
-                    String label = k;
-                    for (final s in _catalog) {
-                      if ('${s['src']}:'.allMatches(k).isNotEmpty) {
-                        for (final t in ((s['tabs'] is List) ? s['tabs'] as List : const [])) {
-                          if (t is Map && '$k' == '${s['src']}:${t['key']}') { label = '${s['name']} · ${t['label']}'; }
-                        }
-                      }
-                    }
-                    return InputChip(
-                      label: Text(label, style: const TextStyle(fontSize: 11)),
-                      onDeleted: () async {
-                        setState(() { _filters = List<String>.from(_filters)..remove(k); });
-                        await _saveFilters();
-                        _load(reset: true);
-                      },
-                    );
-                  },
-                ),
               ),
+            ),
             if (!_filtersReady)
               const Padding(padding: EdgeInsets.all(8), child: LinearProgressIndicator(minHeight: 2)),
-            // 主要内容区（横向跟手切换由外层 HomeShell 的 SwipeFollowPane 统一处理）
+            // 主要内容区（横向跟手切换由 HomeShell 的真实 PageView 承载）
             Expanded(
               child: _loading && _items.isEmpty
                   ? const Center(child: CupertinoActivityIndicator(radius: 14))

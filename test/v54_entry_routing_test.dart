@@ -14,7 +14,7 @@ import 'package:mediahub_app/screens/agg_search_page.dart';
 import 'package:mediahub_app/screens/author_gallery_pages.dart';
 import 'package:mediahub_app/screens/board98_page.dart';
 import 'package:mediahub_app/screens/detail_page.dart';
-import 'package:mediahub_app/screens/dy_feed_page.dart';
+import 'package:mediahub_app/widgets/feed_view.dart';
 import 'package:mediahub_app/screens/history_page.dart';
 import 'package:mediahub_app/screens/player_page.dart';
 import 'package:mediahub_app/screens/search_page.dart';
@@ -414,7 +414,7 @@ void main() {
         await tester.pumpWidget(MaterialApp(home: SourceWorkspace(source: tx, onOpenSwitcher: () {})));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 80));
-        final feed = tester.widget<DyFeedPage>(find.byType(DyFeedPage));
+        final feed = tester.widget<FeedView>(find.byType(FeedView));
         expect(feed.items.first.src, 'tx', reason: '列表无 src 时必须回填当前源 key');
         final urls = tester.widgetList<RouteImage>(find.byType(RouteImage)).map((e) => e.url).toList();
         expect(urls.any((u) => u.contains('/api/tx/cover?id=36458')), isTrue, reason: '封面走 tx 接口: $urls');
@@ -451,7 +451,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 120));
         expect(kinds.contains(''), isTrue, reason: 'dy 推荐直接发空 kind 并拿到内容');
         expect(kinds.contains('rec'), isFalse, reason: '不得发 rec 导致空列表');
-        final feed = tester.widget<DyFeedPage>(find.byType(DyFeedPage));
+        final feed = tester.widget<FeedView>(find.byType(FeedView));
         expect(feed.items.length, 1);
         expect(feed.items.first.src, 'dy');
         expect(find.text('抖阴视频'), findsOneWidget);
@@ -480,7 +480,7 @@ void main() {
         await tester.pumpWidget(MaterialApp(home: SourceWorkspace(source: cos, onOpenSwitcher: () {})));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 80));
-        expect(find.byType(DyFeedPage), findsNothing, reason: '图集源不能当视频流播放');
+        expect(find.byType(FeedView), findsNothing, reason: '图集源不能当视频流播放');
         expect(find.byType(MediaCard), findsOneWidget);
         expect(find.text('cos相册'), findsOneWidget);
       }, () => client);
@@ -525,8 +525,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 80));
         await tester.tap(find.byKey(const ValueKey('source-top-tab-rank')));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pumpAndSettle();
         expect(find.text('会喷水的亲姐姐'), findsOneWidget);
 
         await tester.tap(find.text('会喷水的亲姐姐'));

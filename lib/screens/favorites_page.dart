@@ -7,6 +7,7 @@ import '../models/models.dart';
 import '../theme/tokens.dart';
 import '../services/ui_layout.dart';
 import '../widgets/confirm_unlike.dart';
+import '../widgets/media_card.dart';
 import '../widgets/route_image.dart';
 import '../widgets/privacy_eye.dart';
 import 'author_gallery_pages.dart';
@@ -109,7 +110,12 @@ class _FavoritesPageState extends State<FavoritesPage> {
                   ),
                   itemBuilder: (_, i) {
                     final it = _items[i];
-                    final img = MediaHubApi.coverUrl('${it['src'] ?? ''}', it);
+                    final srcKey = canonicalSrc('${it['src'] ?? ''}');
+                    final img = MediaHubApi.coverUrl(srcKey, {
+                      'cover': it['cover'] ?? '',
+                      'id': tasteEntryId(it),
+                    });
+                    final tags = imageTextTagLabels(MediaItem.fromJson({...it, 'src': srcKey}), srcKey);
                     return InkWell(
                       borderRadius: BorderRadius.circular(12),
                       onTap: () => _open(it),
@@ -125,6 +131,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
                                 children: [
                                   Container(color: const Color(0xFFE3EBE8)),
                                   if (img.isNotEmpty) PrivacyBlur(child: RouteImage(src: '${it['src'] ?? ''}', url: img, fit: BoxFit.cover, errorWidget: const SizedBox.shrink())),
+                                  if (tags.isNotEmpty) Positioned.fill(child: MediaCountTags(labels: tags, alignment: Alignment.topLeft)),
                                   Positioned(
                                     right: 4,
                                     top: 4,

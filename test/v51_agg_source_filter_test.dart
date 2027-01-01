@@ -71,22 +71,26 @@ void main() {
       await tester.pumpWidget(const MaterialApp(home: AggListPage(kind: 'videos')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 80));
-      expect(find.text('糖心 · 人妻'), findsOneWidget);
-      expect(find.text('黄果 · 热播'), findsOneWidget);
+      expect(find.text('糖心 · 人妻'), findsNothing, reason: 'v5.7 主页不再展示已选条件 chips');
+      expect(find.text('黄果 · 热播'), findsNothing);
+      expect(find.byKey(const ValueKey('agg-filter-badge')), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const ValueKey('agg-filter-badge')), matching: find.text('2')), findsOneWidget);
+      expect(find.text('筛选（2）'), findsNothing, reason: '筛选按钮改为纯图标不带文字');
+      expect(find.text('筛选'), findsNothing);
       expect(calls.last['f'], 'tx:tag1,hg:hot');
 
       // 选中具体源「糖心」
       await tester.tap(find.text('糖心'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 80));
-      expect(find.text('黄果 · 热播'), findsNothing, reason: '顶部 chips 按当前源过滤');
-      expect(find.text('糖心 · 人妻'), findsOneWidget);
+      expect(find.byKey(const ValueKey('agg-filter-badge')), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const ValueKey('agg-filter-badge')), matching: find.text('1')), findsOneWidget);
       expect(calls.last['f'], 'tx:tag1', reason: 'aggList 只带当前源条件');
       final sp = await SharedPreferences.getInstance();
       expect(sp.getStringList('mh_agg_filter_videos'), ['tx:tag1'], reason: '其它源条件已移除并写回');
 
       // 打开筛选面板：只列糖心，搜索也搜不出黄果
-      await tester.tap(find.text('筛选（1）'));
+      await tester.tap(find.byKey(const ValueKey('agg-filter-btn')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byKey(const ValueKey('agg-filter-row-tx')), findsOneWidget);
@@ -102,8 +106,8 @@ void main() {
       await tester.tap(find.text('全部来源'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 80));
-      expect(find.text('黄果 · 热播'), findsNothing);
-      expect(find.text('糖心 · 人妻'), findsOneWidget);
+      expect(find.byKey(const ValueKey('agg-filter-badge')), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const ValueKey('agg-filter-badge')), matching: find.text('1')), findsOneWidget);
       expect((await SharedPreferences.getInstance()).getStringList('mh_agg_filter_videos'), ['tx:tag1']);
       expect(calls.last['f'], 'tx:tag1');
     }, () => client);
@@ -122,7 +126,7 @@ void main() {
       await tester.pumpWidget(const MaterialApp(home: AggListPage(kind: 'videos')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 80));
-      await tester.tap(find.text('筛选'));
+      await tester.tap(find.byKey(const ValueKey('agg-filter-btn')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byKey(const ValueKey('agg-filter-row-tx')), findsOneWidget);

@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mediahub_app/api/mediahub_api.dart';
 import 'package:mediahub_app/data/sources.dart';
 import 'package:mediahub_app/player/mh_video.dart';
+import 'package:mediahub_app/screens/detail_page.dart';
 import 'package:mediahub_app/screens/global_feed_page.dart';
 import 'package:mediahub_app/screens/home_shell.dart';
 import 'package:mediahub_app/screens/player_page.dart';
@@ -87,20 +88,23 @@ void main() {
         expect(find.descendant(of: find.byKey(const ValueKey('source-bottom-tab-rec')), matching: find.text('推荐')), findsOneWidget);
         expect(find.descendant(of: find.byKey(const ValueKey('source-bottom-tab-list')), matching: find.text('列表')), findsOneWidget);
 
-        // 顶部只保留其它分类，不再有 推荐/列表 切换
+        // 推荐模式不显示顶部一级 tab / 二级分类条
         expect(find.text('推荐'), findsOneWidget, reason: '推荐仅出现在底部');
         expect(find.text('列表'), findsOneWidget, reason: '列表仅出现在底部');
-        expect(find.text('标签'), findsOneWidget, reason: '顶部保留其它一级分类');
-        final recY = recRect.top;
-        final tagY = tester.getRect(find.text('标签')).top;
-        expect(tagY, lessThan(recY), reason: '其它分类仍在顶部');
+        expect(find.text('标签'), findsNothing, reason: '推荐模式不显示顶部一级分类');
 
         // 点「列表」→ 主列表 kind（tx: home）
         await tester.tap(find.byKey(const ValueKey('source-bottom-tab-list')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 60));
-        expect(kinds.last, 'home');
-        // 选中态同步：列表高亮
+        expect(kinds, contains('home'));
+        // 列表模式显示顶部分类，列表默认 tab（home）高亮 + 底部列表高亮
+        expect(find.text('标签'), findsOneWidget, reason: '列表模式显示其它一级分类');
+        final listTabText = tester.widget<Text>(find.descendant(
+          of: find.byKey(const ValueKey('source-top-tab-home')),
+          matching: find.text('首页'),
+        ));
+        expect(listTabText.style?.fontWeight, FontWeight.w700, reason: '列表默认 tab 在顶部高亮');
         final listText = tester.widget<Text>(find.descendant(
           of: find.byKey(const ValueKey('source-bottom-tab-list')),
           matching: find.text('列表'),
@@ -158,7 +162,8 @@ void main() {
         expect(find.text('10:00'), findsOneWidget, reason: '总时长');
 
         // 播放中：不显示底部操作提示与侧栏按钮文案
-        expect(find.textContaining('上滑下一条'), findsNothing);
+        expect(find.textContaining('上滑下一条'), findsNothing, reason: '手势提示文案已移除');
+        expect(find.textContaining('轻点暂停'), findsNothing, reason: '手势提示文案已移除');
         expect(find.text('静音'), findsNothing);
         expect(find.text('全屏'), findsNothing);
 
@@ -166,7 +171,7 @@ void main() {
         await tester.tapAt(const Offset(150, 300));
         await tester.pump(const Duration(milliseconds: 350));
         expect(ctrl.value.isPlaying, isFalse);
-        expect(find.textContaining('上滑下一条'), findsOneWidget);
+        expect(find.textContaining('上滑下一条'), findsNothing, reason: '暂停后也不显示手势提示文案');
         expect(find.text('静音'), findsOneWidget);
       }, () => client);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -299,36 +304,45 @@ void main() {
         await tester.pump();
         await g0.up();
         await tester.pump();
-        expect(kinds.where((k) => k == 'home'), isEmpty, reason: '推荐页横滑禁用');
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(kinds.where((k) => k == 'home'), isEmpty, reason: '推荐页横滑不切一级分类');
+        expect(find.byType(DetailPage), findsOneWidget, reason: '推荐流左右滑进详情');
+        Navigator.of(tester.element(find.byType(DetailPage))).pop();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 120));
 
-        // 切到顶部一级分类「标签」→ 网格可横滑到下一个「演员」
-        await tester.tap(find.byKey(const ValueKey('source-top-tab-tag')));
+        // 推荐模式无顶部分类条；先切到列表再选顶部一级分类「标签」
+        await tester.tap(find.byKey(const ValueKey('source-bottom-tab-list')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 60));
-        expect(kinds.last, 'tag');
-        expect(find.text('视频A'), findsWidgets);
-        final grid = find.byType(GridView);
+        await tester.tap(find.byKey(const ValueKey('source-top-tab-tag')));
+        await tester.pumpAndSettle();
+        expect(kinds, contains('tag'), reason: '点击顶部 tab 拉取该 tab 数据（相邻 tab 可预取）');
+        final tagPage = find.byKey(const ValueKey('src-tab-tx-tag'));
+        Finder tagText() => find.descendant(of: tagPage, matching: find.text('视频A'));
+        expect(tagText(), findsWidgets);
+        final grid = find.descendant(of: tagPage, matching: find.byType(GridView));
         final center = tester.getCenter(grid);
-        final before = tester.getTopLeft(find.text('视频A').first);
+        final before = tester.getTopLeft(tagText().first);
 
         // 小幅拖动：跟随位移，不切 tab
         final g1 = await tester.startGesture(center);
         await g1.moveBy(const Offset(-70, 0));
         await tester.pump();
-        final during = tester.getTopLeft(find.text('视频A').first);
+        final during = tester.getTopLeft(tagText().first);
         expect(during.dx, lessThan(before.dx - 25), reason: '列表内容随手指位移');
         await g1.up();
         await tester.pumpAndSettle();
-        expect(kinds.where((k) => k == 'actor'), isEmpty);
+        final listCtrl = tester.widget<PageView>(find.byKey(const ValueKey('source-list-pager'))).controller!;
+        expect(listCtrl.page, closeTo(1, 0.05), reason: '小幅拖动回弹不切 tab');
 
         // 大幅左滑：切到下一个顶部一级 tab（tx: actor），顶部选中态同步
         final g2 = await tester.startGesture(center);
         await g2.moveBy(const Offset(-260, 0));
         await tester.pump();
         await g2.up();
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 60));
-        expect(kinds.last, 'actor');
+        await tester.pumpAndSettle();
+        expect(kinds, contains('actor'), reason: '滑动到相邻 tab 展示其数据（已预取一页）');
         final actorText = tester.widget<Text>(find.descendant(
           of: find.byKey(const ValueKey('source-top-tab-actor')),
           matching: find.text('演员'),
@@ -382,27 +396,36 @@ void main() {
         await tester.pump(const Duration(milliseconds: 80));
         expect(currentIndex(), 0);
 
-        // 推荐页横向拖动：内容跟手位移
+        // 推荐页横向拖动属于 feed 自己的手势（左右滑进详情），不再跟手切换底栏 tab
         final before = tester.getTopLeft(find.byType(IndexedStack));
         final g = await tester.startGesture(const Offset(180, 300));
         await g.moveBy(const Offset(-80, 0));
         await tester.pump();
-        expect(tester.getTopLeft(find.byType(IndexedStack)).dx, lessThan(before.dx - 25), reason: '跟手位移');
+        expect(tester.getTopLeft(find.byType(IndexedStack)).dx, closeTo(before.dx, 1), reason: '推荐流不跟手切底栏');
         expect(currentIndex(), 0, reason: '拖动中未松手不切换');
         await g.up();
         await tester.pumpAndSettle();
-        expect(currentIndex(), 0, reason: '不足阈值回弹不切换');
+        expect(currentIndex(), 0, reason: '小幅拖动不切换');
+        expect(find.byType(DetailPage), findsNothing, reason: '小幅拖动不误进详情');
 
-        // 大幅左滑：推荐 → 视频，选中态同步
+        // 大幅左右滑推荐流 → 进详情（v5.7 统一交互），不再切底栏 tab
         final g2 = await tester.startGesture(const Offset(180, 300));
         await g2.moveBy(const Offset(-280, 0));
         await tester.pump();
         await g2.up();
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 60));
-        expect(currentIndex(), 1, reason: '切到视频 tab');
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(find.byType(DetailPage), findsOneWidget, reason: '推荐流左右滑进详情');
+        expect(currentIndex(), 0, reason: '推荐流横滑不再切底栏 tab');
+        Navigator.of(tester.element(find.byType(DetailPage))).pop();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 120));
 
         // 视频聚合页左滑 → 图文
+        await tester.tap(find.text('视频').last);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(currentIndex(), 1, reason: '切到视频 tab');
         final g3 = await tester.startGesture(const Offset(180, 420));
         await g3.moveBy(const Offset(-280, 0));
         await tester.pump();
@@ -412,7 +435,7 @@ void main() {
         expect(currentIndex(), 2, reason: '视频 → 图文');
 
         // 纵向滚动不影响 tab
-        await tester.drag(find.byType(GridView).first, const Offset(0, -200));
+        await tester.dragFrom(const Offset(180, 420), const Offset(0, -200));
         await tester.pump();
         expect(currentIndex(), 2, reason: '纵向滚动不切换 tab');
       }, () => client);

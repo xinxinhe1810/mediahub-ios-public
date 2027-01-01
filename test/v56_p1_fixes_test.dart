@@ -169,7 +169,7 @@ void main() {
     });
   });
 
-  group('v5.6 P1 搜索源清单 & tx 二级分类单选', () {
+  group('v5.6 P1 搜索源清单 & tx 二级分类多选（v5.7 恢复并集）', () {
     testWidgets('SearchPage 取 /api/s/ui 启用源与 /api/search/sources 搜索能力的交集（t98 归一为 98t）', (tester) async {
       _setPhone(tester);
       var searchSourcesHits = 0;
@@ -288,14 +288,17 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     });
 
-    testWidgets('tx 二级分类多选只保留最后选中的一个（单选语义）', (tester) async {
+    testWidgets('tx 二级分类多选并集：cats 带全部选中项，id 取第一个', (tester) async {
       _setPhone(tester);
       final ids = <String>[];
+      final catsQs = <String>[];
       final client = MockClient((req) async {
         final p = req.url.path;
         if (p == '/api/s/list') {
           final id = req.url.queryParameters['id'];
           if (id != null) ids.add(id);
+          final cats = req.url.queryParameters['cats'];
+          if (cats != null) catsQs.add(cats);
           return _json({'items': [{'id': 'v1', 'title': '糖心视频', 'cover': ''}], 'has_more': false});
         }
         if (p == '/api/tx/tags') {
@@ -315,17 +318,17 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
         // 切到「标签」tab（该 tab 才会拉 /api/tx/tags 二级分类）
         await tester.tap(find.text('标签'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 140));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('御姐'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
         await tester.tap(find.text('萝莉'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
-        expect(ids.last, '萝莉', reason: '多选后只生效最后点选的分类，而不是第一个');
+        expect(catsQs.last, '御姐,萝莉', reason: '多选并集全部进 cats，不再截断为最后一个');
+        expect(ids.last, '御姐', reason: 'id 保持第一个分类以兼容旧后端');
         expect(find.byKey(const ValueKey('cat-filter-badge')), findsOneWidget);
-        expect(find.descendant(of: find.byKey(const ValueKey('cat-filter-badge')), matching: find.text('1')), findsOneWidget);
+        expect(find.descendant(of: find.byKey(const ValueKey('cat-filter-badge')), matching: find.text('2')), findsOneWidget);
       }, () => client);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 1));

@@ -560,6 +560,8 @@ class _DetailPageState extends State<DetailPage> {
     // 纯图集（无视频、未锁定/未下架）：显示「图集 N 张」，不显示播放按钮
     final pureGallery = d != null && d.imgs.isNotEmpty && !d.playable && !d.blocked;
     final canPlay = d != null && d.playable && !d.blocked;
+    final allDlEps = d == null ? const <Map<String, dynamic>>[] : _allDlEps(d);
+    final allDownloaded = allDlEps.isNotEmpty && allDlEps.every((e) => _doneEps.contains(_epOf(e)));
     return AppStatusBar(
       child: Scaffold(
       backgroundColor: AppColors.bg,
@@ -818,9 +820,10 @@ class _DetailPageState extends State<DetailPage> {
                                   const SizedBox(width: 6),
                                   Expanded(
                                     child: _plainAction(
-                                      icon: Icons.download_rounded,
-                                      label: _dlBusy ? '加入中' : '下载',
-                                      onTap: _download,
+                                      key: const ValueKey('detail-download-btn'),
+                                      icon: allDownloaded ? Icons.download_done_rounded : Icons.download_rounded,
+                                      label: allDownloaded ? '已下载' : (_dlBusy ? '加入中' : '下载'),
+                                      onTap: allDownloaded ? null : _download,
                                     ),
                                   ),
                                 ],
@@ -907,7 +910,7 @@ class _DetailPageState extends State<DetailPage> {
                             if (d.desc.isNotEmpty) ...[
                               const Text('简介', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
                               const SizedBox(height: 6),
-                              PrivacyBlur(sigma: 8, child: Text(d.desc, style: const TextStyle(fontSize: 12, color: AppColors.text2, height: 1.65))),
+                              ExpandableDesc(key: const ValueKey('detail-desc'), text: d.desc, maxLines: 4),
                               const SizedBox(height: 16),
                             ],
                             if (d.eps.isNotEmpty) ...[
@@ -1132,6 +1135,26 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// 详情下载条目列表（与旧逻辑一致：多集用 eps；单集/无 eps 可播造 ep=1）。
+  List<Map<String, dynamic>> _allDlEps(MediaDetail d) {
+    if (d.eps.isNotEmpty) {
+      return [
+        for (final e in d.eps)
+          {
+            'ep': e.ep > 0 ? e.ep : 1,
+            'id': e.id,
+            if (e.directUrl.isNotEmpty) 'direct_url': e.directUrl,
+          }
+      ];
+    }
+    if (!d.playable) return const [];
+    return [
+      {'ep': 1, 'id': _vid}
+    ];
+  }
+
+  int _epOf(Map<String, dynamic> e) => e['ep'] is int ? e['ep'] as int : (int.tryParse('${e['ep'] ?? ''}') ?? 1);
+
   Future<void> _download() async {
     final d = _detail;
     if (d == null || _dlBusy) return;
@@ -1145,24 +1168,16 @@ class _DetailPageState extends State<DetailPage> {
       _toast('${d.lockedLabel}，当前不可下载');
       return;
     }
-    if (d.eps.isEmpty && !d.playable) return;
-    final all = d.eps.isNotEmpty
-        ? [
-            for (final e in d.eps)
-              {
-                'ep': e.ep > 0 ? e.ep : 1,
-                'id': e.id,
-                if (e.directUrl.isNotEmpty) 'direct_url': e.directUrl,
-              }
-          ]
-        : [
-            {'ep': 1, 'id': _vid}
-          ];
+    final all = _allDlEps(d);
+    if (all.isEmpty) return;
+    // 已下载的集不再参与下载：只处理未下载集；全部已下载时主按钮已是「已下载」不可点。
+    final undownloaded = all.where((e) => !_doneEps.contains(_epOf(e))).toList();
+    if (undownloaded.isEmpty) return;
     if (all.length == 1) {
-      await _downloadPicks(all);
+      await _downloadPicks(undownloaded);
       return;
     }
-    final picks = all.map((e) => e['ep'] is int ? e['ep'] as int : 1).toSet();
+    final picks = undownloaded.map(_epOf).toSet();
     final ok = await showModalBottomSheet<List<Map<String, dynamic>>>(
       context: context,
       backgroundColor: AppColors.bg,
@@ -1180,8 +1195,17 @@ class _DetailPageState extends State<DetailPage> {
                     const Text('选择要下载的集', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                     const Spacer(),
                     TextButton(
-                      onPressed: () => setSheet(() => picks.length == all.length ? picks.clear() : picks.addAll(all.map((e) => (e['ep'] is int ? e['ep'] as int : 1)))),
-                      child: Text(picks.length == all.length ? '取消全选' : '全选', style: const TextStyle(fontSize: 12)),
+                      onPressed: () => setSheet(() {
+                        final un = undownloaded.map(_epOf).toSet();
+                        if (picks.length == un.length && picks.containsAll(un)) {
+                          picks.clear();
+                        } else {
+                          picks
+                            ..clear()
+                            ..addAll(un);
+                        }
+                      }),
+                      child: Text(picks.length == undownloaded.length ? '取消全选' : '全选', style: const TextStyle(fontSize: 12)),
                     ),
                   ],
                 ),
@@ -1196,22 +1220,42 @@ class _DetailPageState extends State<DetailPage> {
                     crossAxisSpacing: 7,
                     children: [
                       for (final e in all)
-                        InkWell(
-                          borderRadius: BorderRadius.circular(9),
-                          onTap: () => setSheet(() {
-                            final ep = e['ep'] is int ? e['ep'] as int : 1;
-                            if (!picks.add(ep)) picks.remove(ep);
-                          }),
-                          child: Container(
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: picks.contains(e['ep']) ? AppColors.brand : Colors.white,
-                              borderRadius: BorderRadius.circular(9),
-                              border: Border.all(color: picks.contains(e['ep']) ? AppColors.brand : AppColors.border),
+                        Builder(builder: (_) {
+                          final ep = _epOf(e);
+                          final done = _doneEps.contains(ep);
+                          final on = !done && picks.contains(ep);
+                          return InkWell(
+                            borderRadius: BorderRadius.circular(9),
+                            onTap: done
+                                ? null
+                                : () => setSheet(() {
+                                      if (!picks.add(ep)) picks.remove(ep);
+                                    }),
+                            child: Container(
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: done ? const Color(0xFFE6ECEA) : (on ? AppColors.brand : Colors.white),
+                                borderRadius: BorderRadius.circular(9),
+                                border: Border.all(color: done ? AppColors.border : (on ? AppColors.brand : AppColors.border)),
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '第$ep集',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: done ? AppColors.text3 : (on ? Colors.white : AppColors.text2),
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  if (done)
+                                    const Text('已下载', style: TextStyle(fontSize: 9, color: AppColors.text3, height: 1.1)),
+                                ],
+                              ),
                             ),
-                            child: Text('第${e['ep']}集', style: TextStyle(fontSize: 11, color: picks.contains(e['ep']) ? Colors.white : AppColors.text2, fontWeight: FontWeight.w600)),
-                          ),
-                        ),
+                          );
+                        }),
                     ],
                   ),
                 ),
@@ -1219,7 +1263,7 @@ class _DetailPageState extends State<DetailPage> {
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton(
-                    onPressed: picks.isEmpty ? null : () => Navigator.pop(ctx, all.where((e) => picks.contains(e['ep'])).toList()),
+                    onPressed: picks.isEmpty ? null : () => Navigator.pop(ctx, undownloaded.where((e) => picks.contains(_epOf(e))).toList()),
                     style: FilledButton.styleFrom(backgroundColor: AppColors.brand, minimumSize: const Size.fromHeight(44)),
                     child: Text('下载已选 ${picks.length} 集', style: const TextStyle(fontWeight: FontWeight.w600)),
                   ),
@@ -1315,8 +1359,9 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  Widget _plainAction({required IconData icon, required String label, VoidCallback? onTap, bool active = false}) {
+  Widget _plainAction({Key? key, required IconData icon, required String label, VoidCallback? onTap, bool active = false}) {
     return InkWell(
+      key: key,
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
       child: Container(
@@ -1435,6 +1480,76 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+}
+
+/// 详情简介折叠（v5.7）：默认最多 4 行，用 TextPainter 实测是否超出；
+/// 超出才显示「展开」，展开后可「收起」；≤4 行不显示按钮。
+class ExpandableDesc extends StatefulWidget {
+  final String text;
+  final int maxLines;
+  const ExpandableDesc({super.key, required this.text, this.maxLines = 4});
+
+  @override
+  State<ExpandableDesc> createState() => _ExpandableDescState();
+}
+
+class _ExpandableDescState extends State<ExpandableDesc> {
+  bool _expanded = false;
+
+  static const _style = TextStyle(fontSize: 12, color: AppColors.text2, height: 1.65);
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, constraints) {
+      final width = constraints.maxWidth.isFinite
+          ? constraints.maxWidth
+          : MediaQuery.sizeOf(context).width - 28;
+      final tp = TextPainter(
+        text: TextSpan(text: widget.text, style: _style),
+        maxLines: widget.maxLines,
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+        ellipsis: '…',
+      )..layout(maxWidth: width);
+      final overflow = tp.didExceedMaxLines;
+      tp.dispose();
+      if (!overflow) {
+        return PrivacyBlur(sigma: 8, child: Text(widget.text, style: _style));
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          PrivacyBlur(
+            sigma: 8,
+            child: Text(
+              widget.text,
+              maxLines: _expanded ? null : widget.maxLines,
+              overflow: _expanded ? TextOverflow.visible : TextOverflow.ellipsis,
+              style: _style,
+            ),
+          ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: InkWell(
+              key: const ValueKey('detail-desc-toggle'),
+              borderRadius: BorderRadius.circular(6),
+              onTap: () => setState(() => _expanded = !_expanded),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(_expanded ? '收起' : '展开', style: const TextStyle(fontSize: 12, color: AppColors.brand, fontWeight: FontWeight.w600)),
+                    Icon(_expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 16, color: AppColors.brand),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    });
+  }
 }
 
 /// 详情页视频区右下角的临时预加载 tag 状态（v4.6）。

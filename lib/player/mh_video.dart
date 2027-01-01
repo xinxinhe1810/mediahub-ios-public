@@ -460,7 +460,11 @@ class MhVideoController {
     return false;
   }
 
+  double _speed = 1.0;
+  double get playbackSpeed => _speed;
+
   Future<void> setPlaybackSpeed(double speed) async {
+    _speed = speed;
     if (_fallback != null) {
       await _fallback!.setPlaybackSpeed(speed);
     } else {

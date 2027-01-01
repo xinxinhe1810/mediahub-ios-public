@@ -4,36 +4,27 @@ import 'package:flutter/material.dart';
 
 import '../state/privacy.dart';
 import '../theme/tokens.dart';
+import 'feed_top_button.dart';
 
 /// 全局隐私蒙眼按钮：放在各页右上角，一点即糊，不用进设置。
+/// 与顶栏搜索按钮共用 [FeedTopButton]（同一组件同一尺寸 44）。
 class PrivacyEyeButton extends StatelessWidget {
   final bool dark;
-  const PrivacyEyeButton({super.key, this.dark = false});
+  final Key? buttonKey;
+  const PrivacyEyeButton({super.key, this.dark = false, this.buttonKey});
 
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<bool>(
       valueListenable: Privacy.enabled,
       builder: (_, priv, __) {
-        final fg = dark ? Colors.white : AppColors.text;
-        final bg = dark ? const Color(0x66000000) : Colors.white.withValues(alpha: .86);
-        final border = dark ? const Color(0x22FFFFFF) : const Color(0x14000000);
-        return Tooltip(
-          message: priv ? '关闭隐私蒙眼' : '开启隐私蒙眼',
-          child: InkWell(
-            customBorder: const CircleBorder(),
-            onTap: () => Privacy.toggle(!priv),
-            child: Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(color: bg, shape: BoxShape.circle, border: Border.all(color: border)),
-              child: Icon(
-                priv ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-                size: 19,
-                color: priv ? (dark ? Colors.white : AppColors.brand) : fg,
-              ),
-            ),
-          ),
+        return FeedTopButton(
+          key: buttonKey,
+          icon: priv ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+          tooltip: priv ? '关闭隐私蒙眼' : '开启隐私蒙眼',
+          dark: dark,
+          iconColor: priv ? (dark ? Colors.white : AppColors.brand) : null,
+          onTap: () => Privacy.toggle(!priv),
         );
       },
     );

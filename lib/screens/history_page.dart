@@ -6,6 +6,7 @@ import '../data/sources.dart';
 import '../models/history_item.dart';
 import '../models/models.dart';
 import '../theme/tokens.dart';
+import '../widgets/media_card.dart';
 import '../widgets/route_image.dart';
 import 'author_gallery_pages.dart';
 import 'board98_page.dart';
@@ -208,6 +209,10 @@ class _HistoryPageState extends State<HistoryPage> {
 
   Widget _card(HistoryItem it) {
     final cover = MediaHubApi.coverUrl(it.src, {'cover': it.cover, 'id': it.id});
+    final tags = imageTextTagLabels(
+      MediaItem(id: it.id, title: it.title, cover: it.cover, src: it.src, type: it.kind, imgs: it.imgs, videos: it.videos),
+      it.src,
+    );
     final epLabel = it.epProgressLabel;
     final sub = [_srcName(it.src), if (epLabel.isNotEmpty) epLabel].join(' · ');
     final timeText = formatHistoryTime(it.ts, now: widget.clock?.call());
@@ -242,6 +247,7 @@ class _HistoryPageState extends State<HistoryPage> {
                           cacheWidth: 320,
                           errorWidget: const SizedBox.shrink(),
                         ),
+                      if (tags.isNotEmpty) Positioned.fill(child: MediaCountTags(labels: tags)),
                     ],
                   ),
                 ),

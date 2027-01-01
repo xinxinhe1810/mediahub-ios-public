@@ -77,7 +77,7 @@ class MediaHubApi {
     if (src == 'dy' && id.isNotEmpty) {
       return imageUrl('/api/dy/cover?id=${Uri.encodeComponent(id)}');
     }
-    if (RegExp(r'social-default\.jpg|/static/placeholder\.svg', caseSensitive: false).hasMatch(c)) {
+    if (RegExp(r'social-default\.jpg|/static/placeholder\.svg|/api/plugins/media/hjw/[^/?#]+/0(?:[?#]|$)', caseSensitive: false).hasMatch(c)) {
       c = '';
     }
     if (c.isEmpty && src == 'hjw' && id.isNotEmpty) {

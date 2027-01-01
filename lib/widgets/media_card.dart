@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import '../api/mediahub_api.dart';
+import '../data/sources.dart';
 import '../models/models.dart';
 import '../services/ui_layout.dart';
 import '../state/privacy.dart';
@@ -68,6 +69,54 @@ class BadgePill extends StatelessWidget {
   }
 }
 
+class MediaCountTags extends StatelessWidget {
+  final List<String> labels;
+  final Alignment alignment;
+  const MediaCountTags({super.key, required this.labels, this.alignment = Alignment.topRight});
+
+  @override
+  Widget build(BuildContext context) {
+    if (labels.isEmpty) return const SizedBox.shrink();
+    return Align(
+      alignment: alignment,
+      child: Padding(
+        padding: const EdgeInsets.all(6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            for (final l in labels)
+              Container(
+                margin: const EdgeInsets.only(bottom: 3),
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                decoration: BoxDecoration(color: const Color(0xB3000000), borderRadius: BorderRadius.circular(4)),
+                child: Text(l, style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700, height: 1.1)),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 是否图文源（ratio=image 或条目 type=gallery/image）。
+bool isImageTextCard(MediaItem item, String src) {
+  final key = canonicalSrc(src.isNotEmpty ? src : item.src);
+  final def = findSource(key);
+  if (def != null && def.ratio == 'image') return true;
+  final t = item.type.trim().toLowerCase();
+  return t == 'gallery' || t == 'image';
+}
+
+/// 图文源卡片数量小 tag：`N图` / `M视频`，为 0 或缺失不显示；视频源不显示。
+List<String> imageTextTagLabels(MediaItem item, String src) {
+  if (!isImageTextCard(item, src)) return const [];
+  return [
+    if (item.imgs > 0) '${item.imgs}图',
+    if (item.videos > 0) '${item.videos}视频',
+  ];
+}
+
 class MediaCard extends StatelessWidget {
   final MediaItem item;
   final String src;
@@ -95,7 +144,8 @@ class MediaCard extends StatelessWidget {
     }
     final img = MediaHubApi.coverUrl(src.isNotEmpty ? src : item.src, item);
     final badges = item.badges;
-    final card = _buildCard(img, badges);
+    final countTags = imageTextTagLabels(item, src);
+    final card = _buildCard(img, badges, countTags);
     return ValueListenableBuilder<bool>(
       valueListenable: Privacy.enabled,
       builder: (_, priv, __) => priv
@@ -104,7 +154,7 @@ class MediaCard extends StatelessWidget {
     );
   }
 
-  Widget _buildCard(String img, List<String> badges) {
+  Widget _buildCard(String img, List<String> badges, [List<String> countTags = const []]) {
     final layout = UiLayout.current;
     final cornerText = item.eps > 1
         ? item.corner
@@ -136,6 +186,8 @@ class MediaCard extends StatelessWidget {
                         child: Icon(Icons.image_not_supported_outlined, color: AppColors.text3),
                       ),
                     ),
+                  if (countTags.isNotEmpty)
+                    Positioned.fill(child: MediaCountTags(labels: countTags)),
                   if (badges.isNotEmpty)
                     Positioned(
                       left: 6,

@@ -60,6 +60,9 @@ class MediaItem {
   final String route;
   /// 服务端下发的 VIP 标记（列表卡片只渲染，不在客户端按源猜）
   final bool vip;
+  /// 图文源列表条目计数（后端整数 imgs/videos，0 或缺失不显示 tag）
+  final int imgs;
+  final int videos;
 
   const MediaItem({
     required this.id,
@@ -83,7 +86,16 @@ class MediaItem {
     this.kind = '',
     this.route = '',
     this.vip = false,
+    this.imgs = 0,
+    this.videos = 0,
   });
+
+  static int _countOf(dynamic v) {
+    if (v is num) return v.round();
+    if (v is String) return int.tryParse(v.trim()) ?? 0;
+    if (v is List) return v.length;
+    return 0;
+  }
 
   factory MediaItem.fromJson(Map<String, dynamic> j) {
     return MediaItem(
@@ -109,6 +121,8 @@ class MediaItem {
       route: '${j['route'] ?? ''}',
       vip: j['vip'] == true || j['vip'] == 1 || j['paid'] == true || j['paid'] == 1 ||
           '${j['locked'] ?? ''}'.trim().toLowerCase() == 'vip',
+      imgs: _countOf(j['imgs']),
+      videos: _countOf(j['videos']),
     );
   }
 
@@ -458,5 +472,6 @@ extension MediaItemSrc on MediaItem {
     id: id, title: title, cover: cover, src: newSrc, type: type, author: author, desc: desc,
     eps: eps, score: score, caption: caption, duration: duration, downloaded: downloaded,
     follow: follow, washable: washable, wash: wash, dl: dl, sub: sub, date: date, kind: kind, route: route, vip: vip,
+    imgs: imgs, videos: videos,
   );
 }

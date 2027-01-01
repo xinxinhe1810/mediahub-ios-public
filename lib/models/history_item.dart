@@ -9,6 +9,8 @@ class HistoryItem {
   final double duration;
   final String kind;
   final int ts; // unix 秒
+  final int imgs;
+  final int videos;
 
   const HistoryItem({
     required this.src,
@@ -20,6 +22,8 @@ class HistoryItem {
     this.duration = 0,
     this.kind = '',
     this.ts = 0,
+    this.imgs = 0,
+    this.videos = 0,
   });
 
   factory HistoryItem.fromJson(Map<String, dynamic> j) => HistoryItem(
@@ -32,6 +36,8 @@ class HistoryItem {
         duration: _toDouble(j['duration']),
         kind: '${j['kind'] ?? ''}',
         ts: _toInt(j['ts']),
+        imgs: _toInt(j['imgs']),
+        videos: _toInt(j['videos']),
       );
 
   static int _toInt(dynamic v) {

@@ -7,8 +7,8 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:mediahub_app/data/sources.dart';
-import 'package:mediahub_app/screens/dy_feed_page.dart';
 import 'package:mediahub_app/screens/source_workspace.dart';
+import 'package:mediahub_app/widgets/feed_view.dart';
 import 'package:mediahub_app/services/ui_layout.dart';
 import 'package:mediahub_app/widgets/media_card.dart';
 
@@ -97,7 +97,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 60));
       expect(kinds.first, 'rec');
-      expect(find.byType(DyFeedPage), findsOneWidget);
+      expect(find.byType(FeedView), findsOneWidget);
       expect(find.byType(GridView), findsNothing, reason: '推荐 tab 不再渲染 GridView');
       expect(find.byType(MediaCard), findsNothing);
       expect(find.byIcon(Icons.arrow_back_ios_new_rounded), findsNothing, reason: '嵌入态隐藏返回按钮');
@@ -145,16 +145,18 @@ void main() {
       expect(find.text('最近入库'), findsNothing);
       expect(find.textContaining('当前：'), findsNothing, reason: '删除本地「当前：…」文字');
       expect(queries.first['p'], '1', reason: '推荐 tab 用 p=1');
+      // 推荐模式不显示分类条
+      expect(find.byKey(const ValueKey('local-cat-av/国产')), findsNothing, reason: '推荐模式隐藏分类条');
+
+      // 切「全部」→ 不带 p，列表模式显示分类条
+      await tester.tap(find.byKey(const ValueKey('source-bottom-tab-list')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(queries.last['p'], isNull, reason: '全部 tab 不带 p');
+      expect(queries.last['cat'], '');
       // nav cats 顺序：日本排在国产前
       final dirTexts = tester.widgetList<Text>(find.byType(Text)).map((t) => t.data).whereType<String>().toList();
       expect(dirTexts.indexOf('日本 3'), lessThan(dirTexts.indexOf('国产 5')));
-
-      // 切「全部」→ 不带 p
-      await tester.tap(find.byKey(const ValueKey('source-bottom-tab-list')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 60));
-      expect(queries.last['p'], isNull, reason: '全部 tab 不带 p');
-      expect(queries.last['cat'], '');
 
       // 选一级目录 → p=1 并出现二级目录行
       await tester.tap(find.byKey(const ValueKey('local-cat-av/国产')));

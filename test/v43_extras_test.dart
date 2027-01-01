@@ -272,10 +272,18 @@ void main() {
       int idx() => tester.widget<BottomNavigationBar>(find.byType(BottomNavigationBar)).currentIndex;
       expect(idx(), 0);
 
-      // 推荐页左滑 → 视频 tab（跟手横滑）
+      // v5.7: 推荐流（tab 0）横滑不切底栏 tab
       await tester.flingFrom(const Offset(300, 300), const Offset(-220, 0), 900);
       await tester.pump(const Duration(milliseconds: 250));
+      expect(idx(), 0, reason: '推荐流不触发顶部分类切换');
+
+      // 列表 tab（视频）保持左右滑切换
+      await tester.tap(find.text('视频').last);
+      await tester.pump(const Duration(milliseconds: 250));
       expect(idx(), 1);
+      await tester.flingFrom(const Offset(300, 300), const Offset(-220, 0), 900);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(idx(), 2, reason: '列表 tab 左滑切换');
 
       await tester.tap(find.text('我的'));
       await tester.pump(const Duration(milliseconds: 250));
@@ -302,9 +310,9 @@ void main() {
   });
 
   group('v4.3 推荐流增强（E）', () {
-    test('左右滑都进入详情', () {
+    test('仅左滑进入详情，右滑不响应', () {
       expect(FeedGestures.isDetailSwipe(-400), isTrue);
-      expect(FeedGestures.isDetailSwipe(400), isTrue);
+      expect(FeedGestures.isDetailSwipe(400), isFalse);
       expect(FeedGestures.isDetailSwipe(100), isFalse);
       expect(FeedGestures.isDetailSwipe(0), isFalse);
     });

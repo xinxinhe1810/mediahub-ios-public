@@ -371,7 +371,7 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('source-bottom-tab-list')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 200));
-        expect(calls, lessThanOrEqualTo(6), reason: '连续整页被 ban 的自动续拉必须有页数上限');
+        expect(calls, lessThanOrEqualTo(7), reason: '连续整页被 ban 的自动续拉必须有页数上限（另加相邻 tab 1 次第1页预取）');
         expect(find.byType(MediaCard), findsNothing);
       }, () => client);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -581,8 +581,8 @@ void main() {
         expect(find.text('静音'), findsNothing, reason: '图集不得显示静音按钮');
         expect(find.text('喜欢'), findsOneWidget);
         expect(find.text('详情'), findsOneWidget);
-        expect(find.text('轻点查看详情 · 双击喜欢'), findsOneWidget);
-        expect(find.text('轻点暂停 · 双击喜欢'), findsNothing);
+        expect(find.textContaining('双击喜欢'), findsNothing, reason: '手势提示文案已移除');
+        expect(find.textContaining('轻点暂停'), findsNothing);
         expect(find.text('点击进入详情'), findsNothing, reason: '去掉重复副行');
         expect(m3u8Ids, isEmpty);
         expect(detailIds, isEmpty, reason: '列表已标记 gallery，不必请求详情');
@@ -854,8 +854,8 @@ void main() {
     });
   });
 
-  group('v5.6 修复复检：二级分类单选', () {
-    testWidgets('singleSelect：点新项替换旧项，再点已选项取消回全部', (tester) async {
+  group('v5.7 修复复检：二级分类统一多选', () {
+    testWidgets('多选并集：点新项累积，再点已选项取消；面板同样多选', (tester) async {
       var selected = <String>{};
       await tester.pumpWidget(MaterialApp(
         home: Scaffold(
@@ -865,7 +865,6 @@ void main() {
                 SourceCatBar(
                   cats: const [SourceCat('人妻', count: 12), SourceCat('熟女')],
                   selected: selected,
-                  singleSelect: true,
                   onChanged: (next) => setState(() => selected = next),
                 ),
               ],
@@ -879,27 +878,29 @@ void main() {
       expect(selected, {'人妻'});
       await tester.tap(find.byKey(const ValueKey('cat-chip-熟女')));
       await tester.pump();
-      expect(selected, {'熟女'}, reason: '单选必须替换旧项而不是变成两个');
+      expect(selected, {'人妻', '熟女'}, reason: '多选必须累积并集而不是截断');
       expect(find.byKey(const ValueKey('cat-filter-badge')), findsOneWidget);
-      expect(find.descendant(of: find.byKey(const ValueKey('cat-filter-badge')), matching: find.text('1')), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const ValueKey('cat-filter-badge')), matching: find.text('2')), findsOneWidget);
 
+      await tester.tap(find.byKey(const ValueKey('cat-chip-人妻')));
+      await tester.pump();
+      expect(selected, {'熟女'}, reason: '再点已选项取消该分类');
       await tester.tap(find.byKey(const ValueKey('cat-chip-熟女')));
       await tester.pump();
-      expect(selected, isEmpty, reason: '再点已选项取消回全部');
+      expect(selected, isEmpty, reason: '取消全部回到无筛选');
       expect(find.byKey(const ValueKey('cat-filter-badge')), findsNothing);
 
-      // 筛选面板也是单选：点第二个替换第一个，按钮显示已选 1
+      // 筛选面板同样多选，按钮显示已选 2
       await tester.tap(find.byKey(const ValueKey('cat-filter-btn')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('cat-option-人妻')));
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey('cat-option-熟女')));
       await tester.pump();
-      expect(find.text('应用筛选（已选 1）'), findsOneWidget);
-      expect(find.text('应用筛选（已选 2）'), findsNothing);
+      expect(find.text('应用筛选（已选 2）'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('cat-filter-apply')));
       await tester.pumpAndSettle();
-      expect(selected, {'熟女'});
+      expect(selected, {'人妻', '熟女'});
     });
   });
 
