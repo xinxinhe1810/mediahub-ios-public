@@ -56,6 +56,8 @@ class MediaItem {
   final String date;
   final String kind;
   final String route;
+  /// 服务端下发的 VIP 标记（列表卡片只渲染，不在客户端按源猜）
+  final bool vip;
 
   const MediaItem({
     required this.id,
@@ -78,14 +80,8 @@ class MediaItem {
     this.date = '',
     this.kind = '',
     this.route = '',
+    this.vip = false,
   });
-
-  /// mhxs 帖里带视频（desc 形如「图包 3P + 23v」/「视频 3.94GB」/「纯视频」）→ 列表卡片打 VIP 标
-  bool get vipVideoHint {
-    if (src != 'mhxs') return false;
-    final t = '$title $desc';
-    return RegExp(r'\d+\s*[vV]\b|纯视频|视频\s*\d').hasMatch(t);
-  }
 
   factory MediaItem.fromJson(Map<String, dynamic> j) {
     return MediaItem(
@@ -109,12 +105,14 @@ class MediaItem {
       date: '${j['date'] ?? ''}',
       kind: '${j['kind'] ?? ''}',
       route: '${j['route'] ?? ''}',
+      vip: j['vip'] == true || j['vip'] == 1 || j['paid'] == true || j['paid'] == 1 ||
+          '${j['locked'] ?? ''}'.trim().toLowerCase() == 'vip',
     );
   }
 
   List<String> get badges {
     final list = <String>[];
-    if (vipVideoHint) list.add('VIP');
+    if (vip) list.add('VIP');
     if (dl > 0) {
       list.add('下载中');
     } else if (downloaded) {
@@ -397,6 +395,6 @@ extension MediaItemSrc on MediaItem {
   MediaItem withSrc(String newSrc) => MediaItem(
     id: id, title: title, cover: cover, src: newSrc, type: type, author: author, desc: desc,
     eps: eps, score: score, caption: caption, duration: duration, downloaded: downloaded,
-    follow: follow, washable: washable, wash: wash, dl: dl, sub: sub, date: date, kind: kind, route: route,
+    follow: follow, washable: washable, wash: wash, dl: dl, sub: sub, date: date, kind: kind, route: route, vip: vip,
   );
 }

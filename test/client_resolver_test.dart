@@ -120,12 +120,13 @@ void main() {
       expect(hv?.url, 'https://h.matecdn.com/videos/a7bffd72/master.m3u8');
     });
 
-    test('MediaItem vipVideoHint marks mhxs video posts only', () {
-      MediaItem mk(String desc) => MediaItem(id: 'x', title: 't', cover: '', src: 'mhxs', desc: desc);
-      expect(mk('作者 EvilXart 图包 3P + 23v + 942MB').badges.contains('VIP'), isTrue);
-      expect(mk('作者 A 视频 3.94GB 时长 38分钟53秒').badges.contains('VIP'), isTrue);
-      expect(mk('作者 随便 图包 397P + 1.1GB').badges.contains('VIP'), isFalse);
-      expect(MediaItem(id: 'x', title: 't', cover: '', src: 'cpt', desc: '23v').badges.contains('VIP'), isFalse);
+    test('MediaItem VIP 标由服务端下发 vip 字段驱动', () {
+      final a = MediaItem.fromJson({'id': 'x', 'title': 't', 'src': 'mhxs', 'desc': '图包 3P + 23v', 'vip': true});
+      expect(a.badges.contains('VIP'), isTrue);
+      final b = MediaItem.fromJson({'id': 'x', 'title': 't', 'src': 'mhxs', 'desc': '图包 397P'});
+      expect(b.badges.contains('VIP'), isFalse);
+      final c = MediaItem.fromJson({'id': 'x', 'title': 't', 'src': 'dy', 'locked': 'vip'});
+      expect(c.badges.contains('VIP'), isTrue);
     });
   });
 }
