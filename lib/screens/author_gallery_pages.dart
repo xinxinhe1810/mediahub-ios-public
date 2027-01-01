@@ -1,5 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Badge;
 
 import '../api/mediahub_api.dart';
 import '../data/sources.dart';
@@ -7,6 +9,7 @@ import '../models/models.dart';
 import '../navigation/transitions.dart';
 import '../theme/tokens.dart';
 import '../services/ui_layout.dart';
+import '../widgets/img_placeholder.dart';
 import '../widgets/privacy_eye.dart';
 import '../widgets/media_card.dart';
 import 'board98_page.dart';
@@ -394,6 +397,7 @@ class _GalleryPageState extends State<GalleryPage> {
                 final g = _items[i];
                 final gid = int.tryParse('${g['id']}') ?? 0;
                 final n = int.tryParse('${g['count']}') ?? 0;
+                final gBadges = Badge.listFromJson(g['badges']);
                 return InkWell(
                   borderRadius: BorderRadius.circular(12),
                   onTap: () => Navigator.of(context).push(CupertinoPageRoute(
@@ -419,11 +423,19 @@ class _GalleryPageState extends State<GalleryPage> {
                                     errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                                   ),
                                 ),
-                              Positioned(
-                                left: 6,
-                                bottom: 6,
-                                child: BadgePill('$n 图'),
-                              ),
+                              if (gBadges.isNotEmpty)
+                                Positioned.fill(
+                                  child: CardBadgeSlots(
+                                    badges: gBadges,
+                                    bottomLeftExtra: BadgePill('$n 图'),
+                                  ),
+                                )
+                              else
+                                Positioned(
+                                  left: 6,
+                                  bottom: 6,
+                                  child: BadgePill('$n 图'),
+                                ),
                             ],
                           ),
                         ),
@@ -451,37 +463,133 @@ class GalleryDetailPage extends StatefulWidget {
 
 class _GalleryDetailPageState extends State<GalleryDetailPage> {
   List<Map<String, dynamic>> _videos = const [];
+  int _gid = 0;
+  int _count = 0;
+  String _name = '';
+  bool _videosLoaded = false;
+  bool _galChecked = false;
 
   @override
   void initState() {
     super.initState();
-    MediaHubApi.instance.galVideos(widget.gid).then((v) {
+    _gid = widget.gid;
+    _count = widget.count;
+    _name = widget.name;
+    _loadVideos();
+    _resolveCount();
+  }
+
+  Future<void> _loadVideos() async {
+    try {
+      final v = await MediaHubApi.instance.galVideos(_gid);
       if (mounted) setState(() => _videos = v);
-    });
+    } catch (_) {} finally {
+      if (mounted) setState(() => _videosLoaded = true);
+    }
+  }
+
+  static int? _intOf(dynamic v) {
+    if (v is num) return v.round();
+    if (v is String) return int.tryParse(v.trim());
+    return null;
+  }
+
+  /// 兼容后端把旧 gid 映射为新 gid：id 命中或旧 id/别名命中都算同一图集。
+  static bool _matchesGid(Map<String, dynamic> g, int gid) {
+    if (_intOf(g['id']) == gid) return true;
+    for (final k in const [
+      'old_id', 'oldId', 'old_gid', 'oldGid', 'prev_id', 'prevId',
+      'legacy_id', 'legacyId', 'alias_id', 'aliasId', 'origin_id', 'originId',
+    ]) {
+      if (_intOf(g[k]) == gid) return true;
+    }
+    for (final k in const ['aliases', 'old_ids', 'oldIds', 'old_gids', 'mapped_from']) {
+      final a = g[k];
+      if (a is List && a.any((e) => _intOf(e) == gid)) return true;
+      if (a is Map && a.values.any((e) => _intOf(e) == gid)) return true;
+    }
+    return false;
+  }
+
+  /// 自强：widget.count 可能是 0 或旧值，进页拉 galList 按 gid 找到真实 count 刷新。
+  Future<void> _resolveCount() async {
+    try {
+      final list = await MediaHubApi.instance.galList();
+      Map<String, dynamic>? hit;
+      for (final g in list) {
+        if (_matchesGid(g, widget.gid)) {
+          hit = g;
+          break;
+        }
+      }
+      if (hit == null && widget.name.trim().isNotEmpty) {
+        for (final g in list) {
+          if ('${g['name'] ?? ''}'.trim() == widget.name.trim()) {
+            hit = g;
+            break;
+          }
+        }
+      }
+      if (hit == null) return;
+      final n = _intOf(hit['count']) ?? 0;
+      final nid = _intOf(hit['id']);
+      final nm = '${hit['name'] ?? ''}'.trim();
+      if (!mounted) return;
+      var reloadVideos = false;
+      setState(() {
+        if (nid != null && nid > 0 && nid != _gid) {
+          _gid = nid;
+          reloadVideos = true;
+        }
+        if (n > 0 || _count <= 0) _count = n;
+        if (nm.isNotEmpty && _name.trim().isEmpty) _name = nm;
+      });
+      if (reloadVideos) unawaited(_loadVideos());
+    } catch (_) {} finally {
+      if (mounted) setState(() => _galChecked = true);
+    }
   }
 
   String _img(int i, {bool thumb = false}) {
     final base = MediaHubApi.baseUrl.replaceAll(RegExp(r'/+$'), '');
-    return '$base/api/gal/img?g=${widget.gid}&i=$i${thumb ? '&t=1' : ''}';
+    return '$base/api/gal/img?g=$_gid&i=$i${thumb ? '&t=1' : ''}';
   }
 
   void _open(int i) {
-    final imgs = List.generate(widget.count, (k) => _img(k));
-    Navigator.of(context).push(imageViewerRoute(ImageViewerPage(images: imgs, initialIndex: i, title: widget.name)));
+    final imgs = List.generate(_count, (k) => _img(k));
+    Navigator.of(context).push(imageViewerRoute(ImageViewerPage(images: imgs, initialIndex: i, title: _name)));
   }
 
   @override
   Widget build(BuildContext context) {
     final base = MediaHubApi.baseUrl.replaceAll(RegExp(r'/+$'), '');
-    return Scaffold(
-      backgroundColor: AppColors.bg,
-      appBar: AppBar(backgroundColor: AppColors.bg, surfaceTintColor: Colors.transparent, title: Text(widget.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700))),
-      body: CustomScrollView(
+    final pending = _count <= 0 && !(_galChecked && _videosLoaded);
+    final empty = !pending && _count <= 0 && _videos.isEmpty;
+    final Widget body;
+    if (pending) {
+      body = const Center(child: CupertinoActivityIndicator(radius: 12));
+    } else if (empty) {
+      body = const Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.photo_library_outlined, size: 34, color: AppColors.text3),
+            SizedBox(height: 10),
+            Text(
+              '图集不存在或已移动',
+              key: ValueKey('gal-empty'),
+              style: TextStyle(fontSize: 13, color: AppColors.text2, fontWeight: FontWeight.w600),
+            ),
+          ],
+        ),
+      );
+    } else {
+      body = CustomScrollView(
         slivers: [
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
-              child: Text('${widget.count} 张图${_videos.isNotEmpty ? ' · ${_videos.length} 个视频' : ''}', style: const TextStyle(fontSize: 11, color: AppColors.text2)),
+              child: Text('$_count 张图${_videos.isNotEmpty ? ' · ${_videos.length} 个视频' : ''}', style: const TextStyle(fontSize: 11, color: AppColors.text2)),
             ),
           ),
           if (_videos.isNotEmpty)
@@ -499,7 +607,7 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
                     return InkWell(
                       onTap: () => Navigator.of(context).push(CupertinoPageRoute(
                         builder: (_) => PlayerPage(
-                          url: '$base/api/gal/vstream?g=${widget.gid}&i=$idx',
+                          url: '$base/api/gal/vstream?g=$_gid&i=$idx',
                           title: '${v['name'] ?? '视频'}',
                           sourceName: '图集',
                           route: 'local',
@@ -520,11 +628,13 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
                                   PrivacyBlur(
                                     sigma: 8,
                                     child: Image.network(
-                                      '$base/api/gal/vthumb?g=${widget.gid}&i=$idx',
+                                      '$base/api/gal/vthumb?g=$_gid&i=$idx',
                                       fit: BoxFit.cover,
                                       cacheWidth: 300,
-                                      loadingBuilder: (_, child, progress) => progress == null ? child : const Center(child: CupertinoActivityIndicator(radius: 8)),
-                                      errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                                      loadingBuilder: (_, child, progress) => progress == null
+                                          ? child
+                                          : const ImgPlaceholder.loading(spinnerRadius: 8, iconSize: 16),
+                                      errorBuilder: (_, __, ___) => const ImgPlaceholder.failed(iconSize: 16),
                                     ),
                                   ),
                                   const Center(child: Icon(Icons.play_circle_fill_rounded, color: Colors.white, size: 30)),
@@ -569,18 +679,25 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
                         _img(i, thumb: true),
                         fit: BoxFit.cover,
                         cacheWidth: 300,
-                        loadingBuilder: (_, child, progress) => progress == null ? child : Container(color: const Color(0xFFE3EBE8), alignment: Alignment.center, child: const CupertinoActivityIndicator(radius: 8)),
-                        errorBuilder: (_, __, ___) => Container(color: AppColors.surface2),
+                        loadingBuilder: (_, child, progress) => progress == null
+                            ? child
+                            : const ImgPlaceholder.loading(spinnerRadius: 8),
+                        errorBuilder: (_, __, ___) => const ImgPlaceholder.failed(),
                       ),
                     ),
                   ),
                 ),
-                childCount: widget.count,
+                childCount: _count,
               ),
             ),
           ),
         ],
-      ),
+      );
+    }
+    return Scaffold(
+      backgroundColor: AppColors.bg,
+      appBar: AppBar(backgroundColor: AppColors.bg, surfaceTintColor: Colors.transparent, title: Text(_name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700))),
+      body: body,
     );
   }
 }

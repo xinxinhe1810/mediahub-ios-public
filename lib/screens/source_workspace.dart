@@ -26,6 +26,7 @@ import '../services/source_cats.dart';
 import '../services/ui_layout.dart';
 import '../services/reason_text.dart';
 import '../widgets/cat_bar.dart';
+import '../widgets/top_tab_bar.dart';
 import '../widgets/source_cat_bar.dart';
 
 /// 顶部一级分类 tab 的横滑目标：左滑下一个、右滑上一个，端点/低速返回 -1。
@@ -253,7 +254,9 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
   }
 
   /// 底部「列表」入口：先拿后台 tabs 顺序再选默认列表 tab。
+  /// 无推荐 tab 的源本就处于列表模式，点击保持当前 tab 不变。
   Future<void> _goList() async {
+    if (!_hasRecTabs) return;
     await _loadNavTabs();
     if (!mounted) return;
     final t = _listTab;
@@ -414,19 +417,19 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
 
   Widget _tabs(SourceDef s) {
     final tabs = _topTabs;
-    return CatBar(
+    return TopTabBar(
       keyPrefix: 'source-top-tab',
       items: [
-        for (final t in tabs) CatBarItem(t.key, t.label, selected: t.key == _tab),
+        for (final t in tabs) TopTabItem(t.key, t.label, selected: t.key == _tab),
       ],
       onSelect: _selectTab,
     );
   }
 
-  /// 底部统一玻璃条（v5.1）：推荐、列表 + 源 actions（已过滤「筛选」）同层级，
-  /// Expanded 均分，最多 5 项不出溢出；推荐/列表保留 source-bottom-tab-* key。
+  /// 底部统一玻璃条（v5.12）：所有源固定顺序
+  /// 推荐（仅同时有推荐+列表的源显示）｜列表｜收藏｜我的；
+  /// 短剧「追更」、图集「下载」不再占底栏（功能保留在详情页/收藏页/我的）。
   Widget _bottomBar(SourceDef s) {
-    final acts = s.actions.where((a) => a != '筛选').take(3).toList();
     final items = <Widget>[];
     if (_hasRecTabs) {
       final rec = _recTab!;
@@ -437,31 +440,29 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
         selected: _tab == rec.key,
         onTap: () => _selectTab(rec.key),
       ));
-      items.add(_bottomItem(
-        key: const ValueKey('source-bottom-tab-list'),
-        icon: Icons.view_list_rounded,
-        label: '列表',
-        selected: _tab != rec.key,
-        onTap: _goList,
-      ));
     }
-    const iconMap = {
-      '收藏': Icons.bookmark_border_rounded,
-      '我的': Icons.person_outline_rounded,
-      '下载': Icons.download_outlined,
-      '追更': Icons.notifications_none_rounded,
-      '筛选': Icons.tune_rounded,
-    };
-    for (final a in acts) {
-      if (items.length >= 5) break;
-      items.add(_bottomItem(
-        key: ValueKey('source-bottom-action-$a'),
-        icon: iconMap[a] ?? Icons.circle_outlined,
-        label: a,
-        selected: false,
-        onTap: () => _onAction(a),
-      ));
-    }
+    final listSelected = _hasRecTabs ? _tab != _recTab!.key : true;
+    items.add(_bottomItem(
+      key: const ValueKey('source-bottom-tab-list'),
+      icon: Icons.view_list_rounded,
+      label: '列表',
+      selected: listSelected,
+      onTap: _goList,
+    ));
+    items.add(_bottomItem(
+      key: const ValueKey('source-bottom-action-收藏'),
+      icon: Icons.bookmark_border_rounded,
+      label: '收藏',
+      selected: false,
+      onTap: () => _onAction('收藏'),
+    ));
+    items.add(_bottomItem(
+      key: const ValueKey('source-bottom-action-我的'),
+      icon: Icons.person_outline_rounded,
+      label: '我的',
+      selected: false,
+      onTap: () => _onAction('我的'),
+    ));
     if (items.isEmpty) return const SizedBox.shrink();
     return SafeArea(
       top: false,

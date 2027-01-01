@@ -344,7 +344,7 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     });
 
-    testWidgets('GalleryDetailPage count=0 当前显示 0 张图空白（未回查 galList / galVideos）', (tester) async {
+    testWidgets('GalleryDetailPage count=0 会回查 galList 修正 count 并渲染网格', (tester) async {
       _setPhone(tester);
       final galListHits = <String>[];
       final client = MockClient((req) async {
@@ -359,17 +359,14 @@ void main() {
         return _json({});
       });
       await http.runWithClient(() async {
-        // 现状：GalleryPage 把列表里缺失的 count 当 0 传下来，GalleryDetailPage 也不查 galList，
-        // 于是显示「0 张图」且网格为空。预期：应像 MePage 一样回退查 galList（或 galVideos）拿到张数。
         await tester.pumpWidget(const MaterialApp(
           home: GalleryDetailPage(gid: 88, name: '无计数图集', count: 0),
         ));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 120));
-        expect(find.text('0 张图'), findsOneWidget);
-        expect(find.byType(Image), findsNothing);
-        expect(galListHits.contains('/api/gal/list'), isFalse,
-            reason: '当前实现不从 galList 回退拿 count');
+        expect(galListHits.contains('/api/gal/list'), isTrue, reason: 'count=0 时回查 galList');
+        expect(find.text('5 张图'), findsOneWidget);
+        expect(find.byType(Image), findsNWidgets(5));
       }, () => client);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 1));
@@ -400,9 +397,6 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(seconds: 1));
       },
-      // BUG(v5.6): GalleryDetailPage 只使用构造传入的 count，count<=0 时不会查 galList/
-      // galVideos 回退，author_gallery_pages.dart:370、416-458、552 渲染成 0 张图空白（MePage 有回退，GalleryPage 没有）。
-      skip: true,
     );
 
     testWidgets('GalleryPage 列表缺 count 时当前展示 0 图并透传 count=0（记录现状）', (tester) async {

@@ -1,6 +1,6 @@
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Badge;
 
 import '../api/mediahub_api.dart';
 import '../data/sources.dart';
@@ -14,57 +14,187 @@ import 'route_image.dart';
 
 class BadgePill extends StatelessWidget {
   final String text;
-  const BadgePill(this.text, {super.key});
+  /// 服务端 tone：brand|accent|info|danger|success|gold|dark|white；为空时回退按文案配色。
+  final String? tone;
+  const BadgePill(this.text, {super.key, this.tone});
 
-  Color _bg() {
+  static const _tones = {'brand', 'accent', 'info', 'danger', 'success', 'gold', 'dark', 'white'};
+
+  String _toneName() {
+    final t = (tone ?? '').trim().toLowerCase();
+    if (_tones.contains(t)) return t;
     switch (text) {
       case '已入库':
       case '可播放':
-        return AppColors.brand.withValues(alpha: .92);
+        return 'brand';
       case '下载中':
       case '洗版中':
-        return AppColors.accent;
+        return 'accent';
       case '追更中':
-        return AppColors.info;
+        return 'info';
       case '可洗版':
       case '已洗版':
-        return Colors.white.withValues(alpha: .88);
+        return 'white';
       case '无码':
-        return AppColors.success;
+        return 'success';
       case '离线':
       case '已下架':
+        return 'danger';
+      default:
+        return 'dark';
+    }
+  }
+
+  Color _bg(String t) {
+    switch (t) {
+      case 'brand':
+        return AppColors.brand.withValues(alpha: .92);
+      case 'accent':
+        return AppColors.accent;
+      case 'info':
+        return AppColors.info;
+      case 'danger':
         return AppColors.danger;
+      case 'success':
+        return AppColors.success;
+      case 'gold':
+        return const Color(0xFFD9A441);
+      case 'white':
+        return Colors.white.withValues(alpha: .88);
+      case 'dark':
       default:
         return const Color(0x99000000);
     }
   }
 
-  Color _fg() {
-    if (text == '可洗版' || text == '已洗版') return AppColors.brand600;
-    if (text == '下载中' || text == '洗版中') return const Color(0xFF2B1B06);
-    return Colors.white;
+  Color _fg(String t) {
+    switch (t) {
+      case 'white':
+        return AppColors.brand600;
+      case 'accent':
+      case 'gold':
+        return const Color(0xFF2B1B06);
+      default:
+        return Colors.white;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final t = _toneName();
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
       decoration: BoxDecoration(
-        color: _bg(),
+        color: _bg(t),
         borderRadius: BorderRadius.circular(5),
-        border: (text == '可洗版' || text == '已洗版')
-            ? Border.all(color: AppColors.brand.withValues(alpha: .25))
-            : null,
+        border: t == 'white' ? Border.all(color: AppColors.brand.withValues(alpha: .25)) : null,
       ),
       child: Text(
         text,
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.ellipsis,
         style: TextStyle(
           fontSize: 11,
           fontWeight: FontWeight.w700,
           height: 1,
-          color: _fg(),
+          color: _fg(t),
         ),
       ),
+    );
+  }
+}
+
+/// 从服务端 badges 中选出卡片上展示的角标：按 priority 降序，整体最多 3 个。
+List<Badge> pickCardBadges(List<Badge> raw, {int max = 3}) {
+  final sorted = sortBadgesByPriority(raw);
+  return sorted.take(max).toList();
+}
+
+/// 服务端 badges 三槽位叠层：tl 左上、bl 左下、br 右下。
+/// 每个槽位宽度受限、单项单行省略；同槽纵向依次排列，槽位间不重叠、不压标题、不出界。
+/// [bottomLeftExtra]/[bottomRightExtra] 用于保留原有的来源标签/时长集数标签。
+class CardBadgeSlots extends StatelessWidget {
+  final List<Badge> badges;
+  final Widget? bottomLeftExtra;
+  final Widget? bottomRightExtra;
+  const CardBadgeSlots({
+    super.key,
+    required this.badges,
+    this.bottomLeftExtra,
+    this.bottomRightExtra,
+  });
+
+  Widget _pill(Badge b) => Padding(
+        padding: const EdgeInsets.only(bottom: 2),
+        child: BadgePill(b.text, tone: b.tone),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final picked = pickCardBadges(badges);
+    if (picked.isEmpty) return const SizedBox.shrink();
+    final bySlot = <String, List<Badge>>{'tl': [], 'bl': [], 'br': []};
+    for (final b in picked) {
+      bySlot[b.slot]!.add(b);
+    }
+    final tl = bySlot['tl']!;
+    final bl = bySlot['bl']!;
+    final br = bySlot['br']!;
+    final hasBottom = bl.isNotEmpty || br.isNotEmpty || bottomLeftExtra != null || bottomRightExtra != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // 顶部区域独立占位（不与底部槽位重叠）；右侧留出 44 给收藏等扣按钮。
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(6, 6, 44, 0),
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: ClipRect(
+                child: SingleChildScrollView(
+                  physics: const NeverScrollableScrollPhysics(),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [for (final b in tl) _pill(b)],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (hasBottom)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final b in bl) _pill(b),
+                      if (bottomLeftExtra != null) bottomLeftExtra!,
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      for (final b in br) _pill(b),
+                      if (bottomRightExtra != null) bottomRightExtra!,
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 }
@@ -135,11 +265,15 @@ class MediaCard extends StatelessWidget {
   Widget build(BuildContext context) {
     // v5.1: 目录条目（id t:/a:）渲染为文字分类卡，不使用封面，点击进入该源分类列表。
     if (isDirItem(item)) {
+      final dirSrc = src.isNotEmpty ? src : item.src;
+      final dirCover = MediaHubApi.coverUrl(dirSrc, item);
       return DirectoryCard(
         key: ValueKey('dir-card-${item.id}'),
         title: item.title,
         desc: item.desc,
-        onTap: () => openDirectoryEntry(context, src.isNotEmpty ? src : item.src, item),
+        cover: dirCover,
+        src: dirSrc,
+        onTap: () => openDirectoryEntry(context, dirSrc, item),
       );
     }
     final img = MediaHubApi.coverUrl(src.isNotEmpty ? src : item.src, item);
@@ -154,6 +288,33 @@ class MediaCard extends StatelessWidget {
     );
   }
 
+  Widget _sourceTag() => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        decoration: BoxDecoration(color: const Color(0xA6000000), borderRadius: BorderRadius.circular(5)),
+        child: Text(
+          sourceLabel(src),
+          maxLines: 1,
+          softWrap: false,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+        ),
+      );
+
+  Widget _cornerTag(String text) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+        decoration: BoxDecoration(
+          color: const Color(0xA6000000),
+          borderRadius: BorderRadius.circular(5),
+        ),
+        child: Text(
+          text,
+          maxLines: 1,
+          softWrap: false,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+        ),
+      );
+
   Widget _buildCard(String img, List<String> badges, [List<String> countTags = const []]) {
     final layout = UiLayout.current;
     final cornerText = item.eps > 1
@@ -163,6 +324,7 @@ class MediaCard extends StatelessWidget {
       if (layout.showAuthor && item.author.isNotEmpty) item.author,
       if (layout.showScore && item.score.isNotEmpty) '热度 ${item.score}',
     ];
+    final serverBadges = item.serverBadges;
     return InkWell(
       borderRadius: BorderRadius.circular(12),
       onTap: onTap,
@@ -170,6 +332,7 @@ class MediaCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           AspectRatio(
+            key: ValueKey('media-card-cover-${item.id}'),
             aspectRatio: videoRatio ? 16 / 9 : 3 / 4,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(12),
@@ -188,45 +351,43 @@ class MediaCard extends StatelessWidget {
                     ),
                   if (countTags.isNotEmpty)
                     Positioned.fill(child: MediaCountTags(labels: countTags)),
-                  if (badges.isNotEmpty)
+                  if (serverBadges.isNotEmpty)
+                    // 服务端 badges：按 tl/bl/br 三槽位渲染，保留来源/时长标签，避免与右上角按钮冲突。
+                    Positioned.fill(
+                      child: CardBadgeSlots(
+                        key: ValueKey('card-badges-${item.id}'),
+                        badges: serverBadges,
+                        bottomLeftExtra: _sourceTag(),
+                        bottomRightExtra: cornerText.isNotEmpty ? _cornerTag(cornerText) : null,
+                      ),
+                    )
+                  else ...[
+                    if (badges.isNotEmpty)
+                      Positioned(
+                        left: 6,
+                        top: 6,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (final b in badges.take(2)) ...[
+                              BadgePill(b),
+                              const SizedBox(width: 4),
+                            ],
+                          ],
+                        ),
+                      ),
                     Positioned(
                       left: 6,
-                      top: 6,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (final b in badges.take(2)) ...[
-                            BadgePill(b),
-                            const SizedBox(width: 4),
-                          ],
-                        ],
-                      ),
-                    ),
-                  Positioned(
-                    left: 6,
-                    bottom: 6,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                      decoration: BoxDecoration(color: const Color(0xA6000000), borderRadius: BorderRadius.circular(5)),
-                      child: Text(sourceLabel(src), style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600)),
-                    ),
-                  ),
-                  if (cornerText.isNotEmpty)
-                    Positioned(
-                      right: 6,
                       bottom: 6,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: const Color(0xA6000000),
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        child: Text(
-                          cornerText,
-                          style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
-                        ),
-                      ),
+                      child: _sourceTag(),
                     ),
+                    if (cornerText.isNotEmpty)
+                      Positioned(
+                        right: 6,
+                        bottom: 6,
+                        child: _cornerTag(cornerText),
+                      ),
+                  ],
                 ],
               ),
             ),

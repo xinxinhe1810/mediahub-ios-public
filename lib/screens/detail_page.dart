@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Badge;
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../player/local_hls_proxy.dart';
@@ -18,6 +18,7 @@ import '../services/playback_settings.dart';
 import '../theme/tokens.dart';
 import '../widgets/confirm_unlike.dart';
 import '../widgets/archive_status_bar.dart';
+import '../widgets/img_placeholder.dart';
 import '../widgets/media_card.dart';
 import '../widgets/route_image.dart';
 import '../navigation/transitions.dart';
@@ -58,7 +59,9 @@ class DetailPage extends StatefulWidget {
 
 class _DetailPageState extends State<DetailPage> {
   bool _epOpen = false;
-  int _imgWindow = 24; // 长帖按批展开防 shrinkWrap 一次性解码百图 OOM，绝不用 +N 遮挡
+  int _imgWindow = 20; // 长帖按批展开防 shrinkWrap 一次性解码百图 OOM，绝不用 +N 遮挡
+  /// 每批加载张数：cpt 保留原有 24 张节奏，其它图集源每批 20 张。
+  int get _imgBatch => widget.source.key == 'cpt' ? 24 : 20;
   final ScrollController _scroll = ScrollController();
   bool _imgAutoBusy = false;
   MediaDetail? _detail;
@@ -100,6 +103,7 @@ class _DetailPageState extends State<DetailPage> {
       _pendingInitialEp = widget.initialEp;
     }
     _scroll.addListener(_onScroll);
+    _imgWindow = widget.source.key == 'cpt' ? 24 : 20;
     _load();
   }
 
@@ -114,16 +118,15 @@ class _DetailPageState extends State<DetailPage> {
     super.dispose();
   }
 
-  /// cpt 图集：滚动到底自动展开下一批（保留分批渲染），其它源仍手动「加载更多」。
+  /// 图集详情（cpt/mhxs/cos/cg/pxb 等）：滚动距底 300px 自动分批展开下一批（保留分批渲染）。
   void _onScroll() {
-    if (widget.source.key != 'cpt') return;
     final d = _detail;
-    if (d == null || _imgWindow >= d.imgs.length) return;
+    if (d == null || d.imgs.isEmpty || _imgWindow >= d.imgs.length) return;
     if (!_scroll.hasClients) return;
     final pos = _scroll.position;
-    if (pos.pixels >= pos.maxScrollExtent - 240 && !_imgAutoBusy) {
+    if (pos.pixels >= pos.maxScrollExtent - 300 && !_imgAutoBusy) {
       _imgAutoBusy = true;
-      setState(() => _imgWindow = (_imgWindow + 24).clamp(24, d.imgs.length));
+      setState(() => _imgWindow = (_imgWindow + _imgBatch).clamp(0, d.imgs.length));
       WidgetsBinding.instance.addPostFrameCallback((_) => _imgAutoBusy = false);
     }
   }
@@ -552,6 +555,9 @@ class _DetailPageState extends State<DetailPage> {
   @override
   Widget build(BuildContext context) {
     final d = _detail;
+    final detailBadges = d == null
+        ? const <Badge>[]
+        : (d.badges.isNotEmpty ? d.badges : widget.item.serverBadges);
     final cover = MediaHubApi.coverUrl(widget.source.key, {
       'cover': d?.cover.isNotEmpty == true ? d!.cover : widget.item.cover,
       'id': _vid,
@@ -710,6 +716,18 @@ class _DetailPageState extends State<DetailPage> {
                               const SizedBox(height: 12),
                             ],
                             PrivacyBlur(child: Text(d.title, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700, height: 1.35))),
+                            if (detailBadges.isNotEmpty) ...[
+                              const SizedBox(height: 10),
+                              Wrap(
+                                key: const ValueKey('detail-badges'),
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  for (final b in sortBadgesByPriority(detailBadges))
+                                    BadgePill(b.text, tone: b.tone),
+                                ],
+                              ),
+                            ],
                             if (d.archive.isNotEmpty) ArchiveStatusBar(archive: d.archive, onRetried: (_) => _refreshDetailQuiet()),
                             if (d.author.isNotEmpty) ...[
                               const SizedBox(height: 7),
@@ -1033,6 +1051,8 @@ class _DetailPageState extends State<DetailPage> {
                                               url: MediaHubApi.imageUrl(u),
                                               cacheWidth: ImageDecode.cacheWidthForCard((MediaQuery.of(context).size.width - 48) / 2, dpr: MediaQuery.of(context).devicePixelRatio),
                                               fit: BoxFit.cover,
+                                              placeholder: const ImgPlaceholder.loading(),
+                                              errorWidget: const ImgPlaceholder.failed(),
                                             ),
                                           ),
                                         ),
@@ -1068,16 +1088,11 @@ class _DetailPageState extends State<DetailPage> {
                                 Padding(
                                   padding: const EdgeInsets.only(top: 10),
                                   child: Center(
-                                    child: widget.source.key == 'cpt'
-                                        ? Text(
-                                            '继续下滑加载更多（已展示 $_imgWindow / ${d.imgs.length} 张）',
-                                            key: const ValueKey('detail-img-progress'),
-                                            style: const TextStyle(fontSize: 11, color: AppColors.text3),
-                                          )
-                                        : OutlinedButton(
-                                            onPressed: () => setState(() => _imgWindow += 24),
-                                            child: Text('继续展开更多图片（已展示 $_imgWindow / ${d.imgs.length} 张）'),
-                                          ),
+                                    child: Text(
+                                      '继续下滑加载更多（已展示 $_imgWindow / ${d.imgs.length} 张）',
+                                      key: const ValueKey('detail-img-progress'),
+                                      style: const TextStyle(fontSize: 11, color: AppColors.text3),
+                                    ),
                                   ),
                                 ),
                               const SizedBox(height: 18),

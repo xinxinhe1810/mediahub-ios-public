@@ -380,11 +380,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     Privacy.enabled.addListener(_onPrivacyChanged);
     SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    // 倍速/解码/字幕样式/音量/连播 读取持久化偏好（同步静态值，未 load 过则用默认）
+    // 倍速/解码/字幕样式/音量/连播/全局静音 读取持久化偏好（同步静态值，未 load 过则用默认）
     _speed = PlaybackSettings.speed;
     _decodePref = PlaybackSettings.decode;
     _volume = PlaybackSettings.volume;
     _autoNext = PlaybackSettings.autoNext;
+    _muted = PlaybackSettings.muted;
+    PlaybackSettings.mutedNotifier.addListener(_onGlobalMuteChanged);
     // 启动时 main() 已 load 过；冷启未 load 时异步补一次（不阻塞首帧）
     PlaybackSettings.ensureLoaded();
     _route = widget.route;
@@ -401,6 +403,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (shared != null && shared.value.isInitialized) {
       _controller = shared;
       _ownsController = false;
+      // 与全局静音状态对齐（从 FeedView 进入时通常已一致）。
+      unawaited(shared.setMuted(_muted).catchError((_) {}));
       _ready = true;
       _playing = shared.value.isPlaying && !Privacy.enabled.value;
       _controller.addListener(_onTick);
@@ -472,6 +476,22 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   // ---- v5.6: 隐私蒙眼（暂停 + 模糊封面提示，关闭后恢复原播放状态）----
+
+  // ---- v5.13: 全局静音（PlaybackSettings.mutedNotifier 同步 FeedView/PlayerPage）----
+
+  void _onGlobalMuteChanged() {
+    if (!mounted) return;
+    final v = PlaybackSettings.muted;
+    _muted = v;
+    unawaited(_controller.setMuted(v).catchError((_) {}));
+    setState(() {});
+  }
+
+  Future<void> _toggleMute() async {
+    final next = !PlaybackSettings.muted;
+    await PlaybackSettings.setMuted(next);
+    _scheduleHide();
+  }
 
   void _onPrivacyChanged() {
     if (!mounted) return;
@@ -1361,6 +1381,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     Privacy.enabled.removeListener(_onPrivacyChanged);
+    PlaybackSettings.mutedNotifier.removeListener(_onGlobalMuteChanged);
     _hideTimer?.cancel();
     _hudTimer?.cancel();
     _stopProgressTicker();
@@ -1594,11 +1615,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                         children: [
                           _iconGlass(
                             _muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                            () async {
-                              setState(() => _muted = !_muted);
-                              await _controller.setMuted(_muted);
-                              _scheduleHide();
-                            },
+                            () => unawaited(_toggleMute()),
                           ),
                           const SizedBox(width: 6),
                           _iconGlass(
@@ -1649,22 +1666,22 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                       ),
                       ),
                       const SizedBox(height: 2),
-                      // deck：上一集 · 选集 · 下一集 · 倍速 · 字幕
+                      // deck：多集时显示 上一集 · 选集 · 下一集（单集不显示选集/切换控件）
                       Row(
                         mainAxisAlignment: land ? MainAxisAlignment.center : MainAxisAlignment.spaceBetween,
                         children: [
-                          _deckText('上一集', () => _stepEpisode(-1)),
-                          SizedBox(width: land ? 14 : 2),
-                          GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: widget.episodes.isEmpty
-                                ? null
-                                : () => setState(() => _epDrawerOpen = !_epDrawerOpen),
-                            child: _softPill('选集 $_curEp/${widget.episodes.isEmpty ? 1 : widget.episodes.length}'),
-                          ),
-                          SizedBox(width: land ? 14 : 2),
-                          _deckText('下一集', () => _stepEpisode(1)),
-                          SizedBox(width: land ? 14 : 2),
+                          if (widget.episodes.length > 1) ...[
+                            _deckText('上一集', () => _stepEpisode(-1)),
+                            SizedBox(width: land ? 14 : 2),
+                            GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => setState(() => _epDrawerOpen = !_epDrawerOpen),
+                              child: _softPill('选集 $_curEp/${widget.episodes.length}'),
+                            ),
+                            SizedBox(width: land ? 14 : 2),
+                            _deckText('下一集', () => _stepEpisode(1)),
+                            SizedBox(width: land ? 14 : 2),
+                          ],
                           _deckText(_speedText, () async {
                             const speeds = PlaybackSettings.speedOptions;
                             final idx = speeds.indexOf(_speed);
@@ -1757,8 +1774,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
               ),
             // 播放菜单（右上收起式面板）：解码 / 倍速 / 字幕样式 / 音轨 / 连播
             if (_menuOpen && !_locked) _buildPlayerMenu(pad, land),
-            // 选集抽屉遮罩
-            if (_epDrawerOpen && widget.episodes.isNotEmpty)
+            // 选集抽屉遮罩（仅多集）
+            if (_epDrawerOpen && widget.episodes.length > 1)
               Positioned.fill(
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
@@ -1766,8 +1783,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   child: const ColoredBox(color: Color(0x22000000)),
                 ),
               ),
-            // 选集抽屉：设计稿 drawer 单列 222pt
-            if (_epDrawerOpen && widget.episodes.isNotEmpty)
+            // 选集抽屉：设计稿 drawer 单列 222pt（仅多集）
+            if (_epDrawerOpen && widget.episodes.length > 1)
               Positioned(
                 top: 0,
                 right: 0,

@@ -37,6 +37,74 @@ class SourceDef {
   bool get isThreadLayout => layout == 'forum';
 }
 
+/// 服务端下发的角标：slot 为 tl/bl/br，tone 为主题色名（brand|accent|info|danger|success|gold|dark|white），
+/// priority 越大越优先展示。
+class Badge {
+  final String text;
+  final String tone;
+  final String slot;
+  final int priority;
+
+  const Badge({
+    this.text = '',
+    this.tone = '',
+    this.slot = 'tl',
+    this.priority = 0,
+  });
+
+  factory Badge.fromJson(Map<String, dynamic> j) => Badge(
+        text: '${j['text'] ?? ''}'.trim(),
+        tone: '${j['tone'] ?? ''}'.trim().toLowerCase(),
+        slot: _normalizeSlot('${j['slot'] ?? ''}'),
+        priority: int.tryParse('${j['priority'] ?? 0}') ?? 0,
+      );
+
+  static String _normalizeSlot(String s) {
+    switch (s.trim().toLowerCase()) {
+      case 'tl':
+        return 'tl';
+      case 'bl':
+        return 'bl';
+      case 'br':
+        return 'br';
+      default:
+        return 'tl';
+    }
+  }
+
+  /// 解析 badges 数组；忽略空文案，兼容纯字符串数组（按默认 tl/dark/0 处理）。
+  static List<Badge> listFromJson(dynamic raw) {
+    final out = <Badge>[];
+    if (raw is List) {
+      for (final e in raw) {
+        if (e is Map) {
+          final b = Badge.fromJson(e.cast<String, dynamic>());
+          if (b.text.isNotEmpty) out.add(b);
+        } else if (e is String && e.trim().isNotEmpty) {
+          out.add(Badge(text: e.trim()));
+        }
+      }
+    }
+    return out;
+  }
+}
+
+/// 按 priority 降序排序（同优先级保持输入顺序）。
+List<Badge> sortBadgesByPriority(List<Badge> badges) {
+  final indexed = <MapEntry<int, Badge>>[];
+  for (var i = 0; i < badges.length; i++) {
+    final b = badges[i];
+    if (b.text.trim().isEmpty) continue;
+    indexed.add(MapEntry(i, b));
+  }
+  indexed.sort((a, b) {
+    final p = b.value.priority.compareTo(a.value.priority);
+    if (p != 0) return p;
+    return a.key.compareTo(b.key);
+  });
+  return [for (final e in indexed) e.value];
+}
+
 class MediaItem {
   final String id;
   final String title;
@@ -63,6 +131,8 @@ class MediaItem {
   /// 图文源列表条目计数（后端整数 imgs/videos，0 或缺失不显示 tag）
   final int imgs;
   final int videos;
+  /// 服务端下发的角标（含 slot/tone/priority）；为空时回退本地推导 badges。
+  final List<Badge> serverBadges;
 
   const MediaItem({
     required this.id,
@@ -88,6 +158,7 @@ class MediaItem {
     this.vip = false,
     this.imgs = 0,
     this.videos = 0,
+    this.serverBadges = const [],
   });
 
   static int _countOf(dynamic v) {
@@ -123,10 +194,14 @@ class MediaItem {
           '${j['locked'] ?? ''}'.trim().toLowerCase() == 'vip',
       imgs: _countOf(j['imgs']),
       videos: _countOf(j['videos']),
+      serverBadges: Badge.listFromJson(j['badges']),
     );
   }
 
   List<String> get badges {
+    if (serverBadges.isNotEmpty) {
+      return sortBadgesByPriority(serverBadges).take(3).map((b) => b.text).toList();
+    }
     final list = <String>[];
     if (vip) list.add('VIP');
     if (dl > 0) {
@@ -226,6 +301,9 @@ class MediaDetail {
   /// v4.2 归档状态（state/verified/required/missing/archiveId）；旧接口不返回时为空。
   final Map<String, dynamic> archive;
 
+  /// 服务端下发的角标（详情页扁平展示，忽略 slot）。
+  final List<Badge> badges;
+
   /// v4.4 AV 详情：演员 / 片商 / 分类（旧接口/其它源不返回时为空）。
   final String actor;
   final String studio;
@@ -265,6 +343,7 @@ class MediaDetail {
     this.lines = const [],
     this.error = '',
     this.archive = const {},
+    this.badges = const [],
     this.actor = '',
     this.studio = '',
     this.cls = '',
@@ -432,6 +511,7 @@ class MediaDetail {
       archive: j['archive'] is Map
           ? (j['archive'] as Map).map((k, v) => MapEntry('$k', v))
           : const {},
+      badges: Badge.listFromJson(j['badges']),
       actor: '${j['actor'] ?? ''}'.trim(),
       studio: '${j['studio'] ?? ''}'.trim(),
       cls: '${j['cls'] ?? ''}'.trim(),
@@ -472,6 +552,6 @@ extension MediaItemSrc on MediaItem {
     id: id, title: title, cover: cover, src: newSrc, type: type, author: author, desc: desc,
     eps: eps, score: score, caption: caption, duration: duration, downloaded: downloaded,
     follow: follow, washable: washable, wash: wash, dl: dl, sub: sub, date: date, kind: kind, route: route, vip: vip,
-    imgs: imgs, videos: videos,
+    imgs: imgs, videos: videos, serverBadges: serverBadges,
   );
 }

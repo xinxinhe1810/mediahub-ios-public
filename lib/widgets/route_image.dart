@@ -5,12 +5,12 @@ import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../api/mediahub_api.dart';
-import '../theme/tokens.dart';
 import '../player/webview_image_resolver.dart';
 import '../services/disk_image_cache.dart';
 import '../services/image_decode.dart';
 import '../services/route_prefs.dart';
 import 'disk_image.dart';
+import 'img_placeholder.dart';
 
 /// 图片加载骨架 + 路由 tag（直连 / 代理 / 本地）；直连失败自动带 direct=0 回退代理并改 tag。
 class RouteImage extends StatefulWidget {
@@ -19,6 +19,9 @@ class RouteImage extends StatefulWidget {
   final BoxFit fit;
   final int? cacheWidth;
   final Widget? errorWidget;
+
+  /// 加载中占位（默认灰色骨架；图集网格可传统一占位 widget）。
+  final Widget? placeholder;
 
   /// 测试注入：模拟唯一 WebView 槽位已被其它图片占用（验证 busy 上报）。
   static bool debugForceWebViewBusy = false;
@@ -30,6 +33,7 @@ class RouteImage extends StatefulWidget {
     this.fit = BoxFit.cover,
     this.cacheWidth,
     this.errorWidget,
+    this.placeholder,
   });
 
   @override
@@ -259,6 +263,8 @@ class _RouteImageState extends State<RouteImage> {
   }
 
   Widget _skeleton() {
+    final custom = widget.placeholder;
+    if (custom != null) return custom;
     return Container(
       color: const Color(0xFFE3EBE8),
       alignment: Alignment.bottomRight,
@@ -473,7 +479,7 @@ class _RouteImageState extends State<RouteImage> {
   @override
   Widget build(BuildContext context) {
     if (_cur.isEmpty) {
-      return widget.errorWidget ?? Container(color: AppColors.surface2, child: const Icon(Icons.image_not_supported_outlined, color: AppColors.text3, size: 20));
+      return widget.errorWidget ?? const ImgPlaceholder.failed(iconSize: 20);
     }
     if (_webBytes != null) {
       return _withRouteTag(Image.memory(_webBytes!, fit: widget.fit, gaplessPlayback: true));
@@ -491,7 +497,7 @@ class _RouteImageState extends State<RouteImage> {
       );
     }
     if (_failed) {
-      return widget.errorWidget ?? Container(color: AppColors.surface2, child: const Icon(Icons.image_not_supported_outlined, color: AppColors.text3, size: 20));
+      return widget.errorWidget ?? const ImgPlaceholder.failed(iconSize: 20);
     }
     return LayoutBuilder(
       builder: (ctx, constraints) {

@@ -11,6 +11,7 @@ import '../models/models.dart';
 import '../player/local_hls_proxy.dart';
 import '../player/mh_video.dart';
 import '../services/playback_resume.dart';
+import '../services/playback_settings.dart';
 import '../services/route_prefs.dart';
 import '../state/privacy.dart';
 import '../theme/tokens.dart';
@@ -41,6 +42,19 @@ class FeedView extends StatefulWidget {
 
   /// 测试注入：替换真实解码控制器。
   static MhVideoController Function(String url, Map<String, String> headers)? debugControllerFactory;
+
+  /// 测试注入：替换控制器 initialize 过程（验证切集局部 loading / 失败回退）。
+  static Future<void> Function(MhVideoController ctrl)? debugInitializeHook;
+
+  /// 测试观测：进度 ≥90% 触发的下一集预加载次数（v5.12）。
+  static int debugNearEndPreloads = 0;
+
+  /// 测试观测：播完自动切下一集次数（v5.12）。
+  static int debugAutoNextSwitches = 0;
+
+  /// 同一会话按内容记住当前集号（切走再回/详情返回保持当前集）。
+  static final Map<String, int> _sessionEp = {};
+  static void clearEpisodeMemoryForTest() => _sessionEp.clear();
 
   /// v5.9: 就绪播放时，视频按原始比例 contain 完整展示；留白用封面高斯虚化填充。
   /// 虚化幅度适中（12）——能看出封面轮廓但不抢视频主体，叠加暗遮罩保文字可读。
@@ -87,6 +101,13 @@ class _FeedViewState extends State<FeedView> with WidgetsBindingObserver {
   /// 图集/不可播条目：不解析 playInfo、不建控制器，只展示提示并可进详情。
   final Set<int> _nonPlayable = {};
   final Map<int, String> _nonPlayableHint = {};
+  // ---- v5.12 多集：完整 eps 列表 / 当前集号 / 切换中状态 ----
+  final Map<int, List<Episode>> _eps = {};
+  final Map<int, int> _curEp = {};
+  final Map<int, String> _lineId = {};
+  final Map<int, int> _switchingEp = {};
+  final Set<String> _nearEndPrefetched = {};
+  final Set<String> _endedHandled = {};
   int _prefetchGen = 0;
   // ---- v4.6 下一条真预加载：同一时刻只保留 1 个已初始化的静音控制器 ----
   int? _preloadIndex;
@@ -104,9 +125,35 @@ class _FeedViewState extends State<FeedView> with WidgetsBindingObserver {
 
   String _srcOf(MediaItem it) => it.src.isNotEmpty ? it.src : widget.fallbackSrc;
 
+  String _itemKey(int i) {
+    final it = _items[i];
+    return '${_srcOf(it)}/${it.id}';
+  }
+
+  int _epNoAt(List<Episode> eps, int index) {
+    final e = eps[index];
+    return e.ep > 0 ? e.ep : index + 1;
+  }
+
+  bool _hasMultipleEps(int i) => (_eps[i]?.length ?? 0) > 1;
+
+  int _curEpOf(int i) => _curEp[i] ?? 1;
+
+  int _epIndexOf(int i, int ep) {
+    final eps = _eps[i];
+    if (eps == null) return -1;
+    for (var k = 0; k < eps.length; k++) {
+      if (_epNoAt(eps, k) == ep) return k;
+    }
+    return -1;
+  }
+
   @override
   void initState() {
     super.initState();
+    // v5.13: 静音全局持久化——初始化读上次状态，并监听其它页面（PlayerPage）的切换。
+    _muted = PlaybackSettings.muted;
+    PlaybackSettings.mutedNotifier.addListener(_onGlobalMuteChanged);
     _index = widget.initialIndex.clamp(0, widget.items.isEmpty ? 0 : widget.items.length - 1);
     _pageController = PageController(initialPage: _index);
     Privacy.enabled.addListener(_onPrivacyChanged);
@@ -180,6 +227,18 @@ class _FeedViewState extends State<FeedView> with WidgetsBindingObserver {
     if (mounted) setState(() {});
   }
 
+  void _onGlobalMuteChanged() {
+    if (!mounted) return;
+    final v = PlaybackSettings.muted;
+    _muted = v;
+    for (final c in _controllers.values) {
+      unawaited(c.setMuted(v).catchError((_) {}));
+    }
+    final pre = _preloadController;
+    if (pre != null) unawaited(pre.setMuted(v).catchError((_) {}));
+    setState(() {});
+  }
+
   void _onPrivacyChanged() {
     if (!mounted) return;
     if (Privacy.enabled.value) {
@@ -235,13 +294,57 @@ class _FeedViewState extends State<FeedView> with WidgetsBindingObserver {
         return null;
       }
       final vid = d.id.isNotEmpty ? d.id : it.id;
-      final epNo = d.eps.isNotEmpty && d.eps.first.ep > 0 ? d.eps.first.ep : 1;
-      final info = await MediaHubApi.instance.playInfo(src, vid,
-          ep: epNo,
-          epid: d.lines.isNotEmpty ? d.lines.first['id'] : null,
-          forceProxy: forceProxy,
-          forceDirect: forceDirect);
-      final p = _Prepared(it: it, vid: vid, epNo: epNo, info: info);
+      final lineId = d.lines.isNotEmpty ? '${d.lines.first['id'] ?? ''}' : '';
+      final eps = d.eps;
+      if (eps.isNotEmpty) {
+        _eps[i] = eps;
+        _lineId[i] = lineId;
+      }
+      final itemKey = _itemKey(i);
+      int epNo = 1;
+      if (eps.isNotEmpty) {
+        final remembered = FeedView._sessionEp[itemKey];
+        final cur = _curEp[i];
+        bool hasEp(int e) {
+          for (var k = 0; k < eps.length; k++) {
+            if (_epNoAt(eps, k) == e) return true;
+          }
+          return false;
+        }
+        if (remembered != null && hasEp(remembered)) {
+          epNo = remembered;
+        } else if (cur != null && hasEp(cur)) {
+          epNo = cur;
+        } else {
+          epNo = eps.first.ep > 0 ? eps.first.ep : 1;
+        }
+      }
+      Episode? ep;
+      if (eps.isNotEmpty) {
+        for (var k = 0; k < eps.length; k++) {
+          if (_epNoAt(eps, k) == epNo) {
+            ep = eps[k];
+            break;
+          }
+        }
+      }
+      final lineIdNow = lineId.isNotEmpty ? lineId : (_lineId[i] ?? '');
+      final epidRaw = ep != null ? ep.playEpid(lineId: lineIdNow, pageId: vid) : lineIdNow;
+      final String? epid = epidRaw.isEmpty ? null : epidRaw;
+      final direct = ep?.directUrl.trim() ?? '';
+      final PlayInfo info;
+      if (direct.startsWith('http://') || direct.startsWith('https://')) {
+        info = PlayInfo(direct, const {}, 'direct');
+      } else {
+        info = await MediaHubApi.instance.playInfo(src, vid,
+            ep: epNo,
+            epid: epid,
+            forceProxy: forceProxy,
+            forceDirect: forceDirect);
+      }
+      _curEp[i] = epNo;
+      FeedView._sessionEp[itemKey] = epNo;
+      final p = _Prepared(it: it, vid: vid, epNo: epNo, info: info, epid: epid);
       if (!mounted) return p;
       (forceProxy ? _preparedProxy : _prepared)[i] = p;
       final label = info.route == 'proxy' ? '代理' : (info.route == 'local' ? '本地' : 'CDN');
@@ -303,7 +406,7 @@ class _FeedViewState extends State<FeedView> with WidgetsBindingObserver {
       }
       final fut = () async {
         try {
-          await c.setMuted(true);
+          await c.setMuted(PlaybackSettings.muted);
           if (!c.value.isInitialized) await c.initialize();
         } catch (_) {}
       }();
@@ -386,6 +489,11 @@ class _FeedViewState extends State<FeedView> with WidgetsBindingObserver {
 
   Future<void> _ensureInitialized(MhVideoController c) async {
     if (c.value.isInitialized) return;
+    final hook = FeedView.debugInitializeHook;
+    if (hook != null) {
+      await hook(c);
+      return;
+    }
     await c.initialize();
   }
 
@@ -430,7 +538,7 @@ class _FeedViewState extends State<FeedView> with WidgetsBindingObserver {
       unawaited(() async {
         MhVideoController? c;
         try {
-          final pinfo = await MediaHubApi.instance.playInfo(src, p.vid, ep: p.epNo, forceProxy: true);
+          final pinfo = await MediaHubApi.instance.playInfo(src, p.vid, ep: p.epNo, epid: p.epid, forceProxy: true);
           if (winner.isCompleted) return;
           c = _newController(pinfo.url, pinfo.headers);
           await _ensureInitialized(c);
@@ -447,6 +555,7 @@ class _FeedViewState extends State<FeedView> with WidgetsBindingObserver {
   Future<void> _ensure(int i, {bool play = false}) async {
     if (i < 0 || i >= _items.length) return;
     if (_nonPlayable.contains(i)) return;
+    if (_switchingEp.containsKey(i)) return;
     final src = _srcOf(_items[i]);
     var fp = _preferProxy.contains(i);
     final manual = RoutePrefs.videoSync(src) ?? await RoutePrefs.manualVideo(src);
@@ -545,7 +654,7 @@ class _FeedViewState extends State<FeedView> with WidgetsBindingObserver {
           created = active0;
         }
         final active = created;
-        unawaited(active.setLooping(true));
+        unawaited(active.setLooping(!_hasMultipleEps(i)));
         if (!mounted) {
           await active.dispose();
           return;
@@ -558,17 +667,7 @@ class _FeedViewState extends State<FeedView> with WidgetsBindingObserver {
           _routeTag[i] = label;
           _notice[i] = route == 'proxy' && info.route != 'proxy' ? '已回落代理线路' : null;
         });
-        active.addListener(() {
-          if (!mounted || _controllers[i] != active) return;
-          final v = active.value;
-          if (v.hasError) {
-            _scheduleRetry(i);
-            return;
-          }
-          if (v.isInitialized && v.position.inSeconds > 0 && v.position.inSeconds % 2 == 0) {
-            PlaybackResume.save(p.it.src, p.it.id, v.position, ep: p.epNo);
-          }
-        });
+        _attachController(i, active, p);
         _noticeTimers.remove(i)?.cancel();
         if (_notice[i] != null) {
           _noticeTimers[i] = Timer(const Duration(seconds: 4), () {
@@ -594,6 +693,340 @@ class _FeedViewState extends State<FeedView> with WidgetsBindingObserver {
       await c.play();
       if (mounted) setState(() {});
     }
+  }
+
+  /// 绑定控制器监听：进度≥90%预取下一集、播完自动下一集、错误重试、按集保存进度。
+  void _attachController(int i, MhVideoController active, _Prepared p) {
+    active.addListener(() {
+      if (!mounted || _controllers[i] != active) return;
+      final v = active.value;
+      if (v.hasError) {
+        _scheduleRetry(i);
+        return;
+      }
+      if (v.isInitialized && v.duration > Duration.zero) {
+        _maybePrefetchNextEp(i, pos: v.position, dur: v.duration);
+        _maybeAutoNextOnEnd(i, active, p.epNo);
+      }
+      if (v.isInitialized && v.position.inSeconds > 0 && v.position.inSeconds % 2 == 0) {
+        PlaybackResume.save(p.it.src, p.it.id, v.position, ep: p.epNo);
+      }
+    });
+  }
+
+  /// 当前集剩余不足 10%（已播 ≥90%）时预取下一集播放信息；同一集只触发一次，
+  /// 失败静默、不打断当前播放、最后一集不触发；切集后重置。
+  void _maybePrefetchNextEp(int i, {required Duration pos, required Duration dur}) {
+    if (!mounted) return;
+    final eps = _eps[i];
+    if (eps == null || eps.length <= 1) return;
+    if (dur <= Duration.zero || pos <= Duration.zero) return;
+    if (pos.inMilliseconds * 10 < dur.inMilliseconds * 9) return;
+    if (_nonPlayable.contains(i) || _switchingEp.containsKey(i)) return;
+    final curEp = _curEpOf(i);
+    final idx = _epIndexOf(i, curEp);
+    if (idx < 0 || idx + 1 >= eps.length) return;
+    final nextEp = _epNoAt(eps, idx + 1);
+    final itemKey = _itemKey(i);
+    final key = '$itemKey:$curEp';
+    if (_nearEndPrefetched.contains(key)) return;
+    final src = _srcOf(_items[i]);
+    if (src.isEmpty || src == 'av') return;
+    final base = _prepared[i] ?? _preparedProxy[i];
+    if (base != null && base.info.route == 'local') return;
+    _nearEndPrefetched.add(key);
+    FeedView.debugNearEndPreloads++;
+    final next = eps[idx + 1];
+    final nextDirect = next.directUrl.trim();
+    if (nextDirect.startsWith('http://') || nextDirect.startsWith('https://')) return;
+    final vid = base?.vid ?? _items[i].id;
+    unawaited(() async {
+      try {
+        final lineId = _lineId[i] ?? '';
+        final epid = next.playEpid(lineId: lineId, pageId: vid);
+        await MediaHubApi.instance.playInfo(src, vid,
+            ep: nextEp, epid: epid.isEmpty ? null : epid);
+      } catch (_) {
+        // 静默失败：不影响当前播放，切下一集仍可正常解析
+      }
+    }());
+  }
+
+  /// 播完检测（仅多集）：autoNext 开且有下一集自动切集；最后一集/关闭连播停在结尾不循环。
+  void _maybeAutoNextOnEnd(int i, MhVideoController active, int epNo) {
+    final eps = _eps[i];
+    if (eps == null || eps.length <= 1) return; // 单集行为不变（循环）
+    if (!widget.active) return;
+    if (_switchingEp.containsKey(i)) return;
+    final v = active.value;
+    final ended = v.completed ||
+        (v.duration.inMilliseconds > 3000 &&
+            v.position.inMilliseconds >= v.duration.inMilliseconds - 400 &&
+            !v.isPlaying);
+    if (!ended) return;
+    final key = '$i:$epNo';
+    if (!_endedHandled.add(key)) return;
+    if (!PlaybackSettings.autoNext) return; // 关闭连播：停在结尾
+    final idx = _epIndexOf(i, epNo);
+    if (idx < 0 || idx + 1 >= eps.length) return; // 最后一集不循环
+    final nextEp = _epNoAt(eps, idx + 1);
+    FeedView.debugAutoNextSwitches++;
+    unawaited(_switchEpisode(i, nextEp, auto: true));
+  }
+
+  /// 为指定集解析播放信息（不污染当前 _prepared 缓存）。
+  Future<_Prepared> _resolveEpisode(int i, int epNo) async {
+    final it = _items[i];
+    final src = _srcOf(it);
+    String vid = it.id;
+    final base = _prepared[i] ?? _preparedProxy[i];
+    if (base != null) {
+      vid = base.vid;
+    } else {
+      final d = await MediaHubApi.instance.detail(src, it.id);
+      vid = d.id.isNotEmpty ? d.id : it.id;
+      if (d.eps.isNotEmpty) _eps[i] = d.eps;
+      if (d.lines.isNotEmpty) {
+        final lid = '${d.lines.first['id'] ?? ''}';
+        if (lid.isNotEmpty) _lineId[i] = lid;
+      }
+    }
+    final eps = _eps[i] ?? const <Episode>[];
+    Episode? ep;
+    for (var k = 0; k < eps.length; k++) {
+      if (_epNoAt(eps, k) == epNo) {
+        ep = eps[k];
+        break;
+      }
+    }
+    final lineId = _lineId[i] ?? '';
+    final epidRaw = ep != null ? ep.playEpid(lineId: lineId, pageId: vid) : lineId;
+    final String? epid = epidRaw.isEmpty ? null : epidRaw;
+    final direct = ep?.directUrl.trim() ?? '';
+    final PlayInfo info;
+    if (direct.startsWith('http://') || direct.startsWith('https://')) {
+      info = PlayInfo(direct, const {}, 'direct');
+    } else {
+      info = await MediaHubApi.instance.playInfo(src, vid,
+          ep: epNo,
+          epid: epid,
+          forceProxy: _preferProxy.contains(i));
+    }
+    return _Prepared(it: it, vid: vid, epNo: epNo, info: info, epid: epid);
+  }
+
+  /// 切集（v5.12）：新集就绪前旧集继续播放，仅局部 loading 提示；
+  /// 成功后无损替换控制器；失败保留旧集并轻提示。
+  Future<void> _switchEpisode(int i, int targetEp, {bool auto = false}) async {
+    if (!mounted) return;
+    if (i < 0 || i >= _items.length) return;
+    if (_nonPlayable.contains(i)) return;
+    final eps = _eps[i];
+    if (eps == null || eps.isEmpty) return;
+    if (_epIndexOf(i, targetEp) < 0) return;
+    if (_switchingEp.containsKey(i)) return;
+    final prevEp = _curEpOf(i);
+    if (targetEp == prevEp) return;
+    final old = _controllers[i];
+    final itemKey = _itemKey(i);
+    if (old != null && old.value.isInitialized) {
+      try {
+        await PlaybackResume.save(_srcOf(_items[i]), _items[i].id, old.value.position,
+            ep: prevEp, force: true);
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    setState(() {
+      _switchingEp[i] = targetEp;
+      _notice[i] = '正在加载第 $targetEp 集…';
+    });
+    _noticeTimers.remove(i)?.cancel();
+    MhVideoController? created;
+    try {
+      final p = await _resolveEpisode(i, targetEp);
+      if (!mounted) return;
+      final nc = _newController(p.info.url, p.info.headers);
+      created = nc;
+      await _ensureInitialized(nc);
+      if (!mounted) {
+        await nc.dispose();
+        return;
+      }
+      await nc.setMuted(_muted);
+      unawaited(nc.setLooping(!_hasMultipleEps(i)));
+      try {
+        final sec = await PlaybackResume.load(p.it.src, p.it.id, ep: targetEp);
+        if (sec > 3) await nc.seekTo(Duration(seconds: sec));
+      } catch (_) {}
+      if (!mounted) {
+        await nc.dispose();
+        return;
+      }
+      final playNow = _index == i && widget.active && !Privacy.enabled.value;
+      // 新集已就绪：暂停旧集后替换，避免双音轨；旧集在此之前一直继续播放。
+      if (old != null && old.value.isPlaying) {
+        try {
+          await old.pause();
+        } catch (_) {}
+      }
+      if (_controllers[i] == old) _controllers.remove(i);
+      _controllerProxy.remove(i);
+      _prepared[i] = p;
+      _preparedProxy.remove(i);
+      _prepFutures.remove(i);
+      _prepFuturesProxy.remove(i);
+      _controllerProxy[i] = p.info.route == 'proxy';
+      final label = p.info.route == 'proxy' ? '代理' : (p.info.route == 'local' ? '本地' : 'CDN');
+      _routeTag[i] = label;
+      _curEp[i] = targetEp;
+      FeedView._sessionEp[itemKey] = targetEp;
+      _nearEndPrefetched.removeWhere((k) => k.startsWith('$itemKey:'));
+      _endedHandled.remove('$i:$targetEp');
+      _notice[i] = null;
+      _switchingEp.remove(i);
+      _controllers[i] = nc;
+      _attachController(i, nc, p);
+      if (mounted) setState(() {});
+      if (old != null) {
+        unawaited(() async {
+          try {
+            await old.dispose();
+          } catch (_) {}
+        }());
+      }
+      if (playNow) {
+        try {
+          await nc.play();
+        } catch (_) {}
+        if (mounted) setState(() {});
+      }
+      if (auto) _preloadNext(i);
+    } catch (_) {
+      try {
+        await created?.dispose();
+      } catch (_) {}
+      if (!mounted) return;
+      setState(() {
+        _switchingEp.remove(i);
+        _notice[i] = '第 $targetEp 集切换失败，保持第 $prevEp 集';
+      });
+      _noticeTimers.remove(i)?.cancel();
+      _noticeTimers[i] = Timer(const Duration(seconds: 4), () {
+        if (mounted) setState(() => _notice.remove(i));
+      });
+    }
+  }
+
+  /// 半屏选集列表（全屏内入口，不占底部控制条）。
+  Future<void> _openEpisodeSheet(int i) async {
+    if (!mounted) return;
+    final eps = _eps[i] ?? const <Episode>[];
+    if (eps.length <= 1) return;
+    final curEp = _curEpOf(i);
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        final h = MediaQuery.of(ctx).size.height * 0.5;
+        return Container(
+          key: const ValueKey('feed-episode-sheet'),
+          height: h,
+          decoration: const BoxDecoration(
+            color: Color(0xFF141B1F),
+            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                  child: Row(
+                    children: [
+                      const Text('选集', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700)),
+                      const SizedBox(width: 8),
+                      Text('第 $curEp 集 / 共 ${eps.length} 集',
+                          key: const ValueKey('feed-episode-sheet-title'),
+                          style: const TextStyle(color: Colors.white60, fontSize: 11)),
+                      const Spacer(),
+                      IconButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        icon: const Icon(Icons.close_rounded, color: Colors.white70, size: 20),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: ListView.separated(
+                    key: const ValueKey('feed-episode-list'),
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                    itemCount: eps.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 6),
+                    itemBuilder: (_, k) {
+                      final no = _epNoAt(eps, k);
+                      final on = no == curEp;
+                      final downloaded = _items[i].downloaded;
+                      return InkWell(
+                        key: ValueKey('feed-episode-$no'),
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () {
+                          Navigator.of(ctx).pop();
+                          if (no != _curEpOf(i)) unawaited(_switchEpisode(i, no));
+                        },
+                        child: Container(
+                          height: 44,
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          decoration: BoxDecoration(
+                            color: on ? AppColors.brand.withValues(alpha: .18) : const Color(0x14FFFFFF),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: on ? AppColors.brand : const Color(0x1FFFFFFF)),
+                          ),
+                          child: Row(
+                            children: [
+                              Text('第 $no 集',
+                                  style: TextStyle(
+                                    color: on ? AppColors.brand : Colors.white,
+                                    fontSize: 13,
+                                    fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                                  )),
+                              if (on) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(color: AppColors.brand, borderRadius: BorderRadius.circular(999)),
+                                  child: const Text('当前', style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.w700)),
+                                ),
+                              ],
+                              if (downloaded) ...[
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(color: const Color(0x22FFFFFF), borderRadius: BorderRadius.circular(999)),
+                                  child: const Text('已下载', style: TextStyle(color: Colors.white70, fontSize: 9, fontWeight: FontWeight.w600)),
+                                ),
+                              ],
+                              const Spacer(),
+                              if (on) const Icon(Icons.check_circle_rounded, color: AppColors.brand, size: 18),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _onSeeked(int i, Duration pos) {
+    final c = _controllers[i];
+    if (c == null) return;
+    _maybePrefetchNextEp(i, pos: pos, dur: c.value.duration);
   }
 
   void _scheduleRetry(int i) {
@@ -647,8 +1080,9 @@ class _FeedViewState extends State<FeedView> with WidgetsBindingObserver {
   }
 
   Future<void> _toggleMute(int i) async {
-    final next = !_muted;
-    setState(() => _muted = next);
+    final next = !PlaybackSettings.muted;
+    await PlaybackSettings.setMuted(next);
+    // notifier 会同步所有活跃/预加载控制器；此处兜底当前条目控制器。
     final c = _controllers[i];
     if (c != null) await c.setMuted(next);
   }
@@ -715,7 +1149,8 @@ class _FeedViewState extends State<FeedView> with WidgetsBindingObserver {
           headers: p?.info.headers ?? const {},
           route: (_controllerProxy[i] ?? false) ? 'proxy' : 'direct',
           initialPosition: pos,
-          initialEp: p?.epNo ?? 1,
+          initialEp: p?.epNo ?? _curEpOf(i),
+          episodes: _eps[i] ?? const [],
           controller: (c != null && c.value.isInitialized) ? c : null,
         ),
       ),
@@ -791,6 +1226,7 @@ class _FeedViewState extends State<FeedView> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     Privacy.enabled.removeListener(_onPrivacyChanged);
+    PlaybackSettings.mutedNotifier.removeListener(_onGlobalMuteChanged);
     _releasePreload();
     for (final i in _controllers.keys) {
       _savePosition(i);
@@ -830,6 +1266,11 @@ class _FeedViewState extends State<FeedView> with WidgetsBindingObserver {
             nonPlayable: _nonPlayable.contains(i),
             nonPlayableHint: _nonPlayableHint[i],
             bottomInset: widget.bottomInset,
+            episodes: _eps[i] ?? const <Episode>[],
+            currentEp: _curEpOf(i),
+            switchingEp: _switchingEp[i],
+            onEpisodes: () => _openEpisodeSheet(i),
+            onSeeked: (pos) => _onSeeked(i, pos),
             onTap: () async {
               if (_nonPlayable.contains(i)) {
                 _openDetail(_items[i]);
@@ -877,6 +1318,11 @@ class _FeedSlide extends StatefulWidget {
   final bool nonPlayable;
   final String? nonPlayableHint;
   final double bottomInset;
+  final List<Episode> episodes;
+  final int currentEp;
+  final int? switchingEp;
+  final VoidCallback onEpisodes;
+  final ValueChanged<Duration> onSeeked;
   final VoidCallback onTap;
   final VoidCallback onDoubleTap;
   final VoidCallback onLongPressStart;
@@ -902,6 +1348,11 @@ class _FeedSlide extends StatefulWidget {
     this.nonPlayable = false,
     this.nonPlayableHint,
     this.bottomInset = 0,
+    this.episodes = const [],
+    this.currentEp = 1,
+    this.switchingEp,
+    required this.onEpisodes,
+    required this.onSeeked,
     required this.onTap,
     required this.onDoubleTap,
     required this.onLongPressStart,
@@ -1031,7 +1482,7 @@ class _FeedSlideState extends State<_FeedSlide> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (widget.notice!.contains('中') || widget.notice!.contains('切换'))
+                        if (widget.notice!.contains('中') || widget.notice!.contains('切换') || widget.notice!.contains('加载'))
                           const SizedBox(width: 10, height: 10, child: CircularProgressIndicator(strokeWidth: 1.5, color: Colors.white70))
                         else
                           const Icon(Icons.info_outline_rounded, size: 12, color: Colors.white70),
@@ -1106,6 +1557,10 @@ class _FeedSlideState extends State<_FeedSlide> {
                 _sideAction(widget.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded, widget.muted ? '静音' : '有声', Colors.white, onTap: widget.onToggleMute, showLabel: !playing),
                 const SizedBox(height: 16),
               ],
+              if (widget.episodes.length > 1) ...[
+                _sideAction(Icons.playlist_play_rounded, '选集', Colors.white, key: const ValueKey('feed-episode-btn'), onTap: widget.onEpisodes, showLabel: !playing),
+                const SizedBox(height: 16),
+              ],
               _sideAction(Icons.favorite_rounded, widget.liked ? '已喜欢' : '喜欢', widget.liked ? AppColors.accent : Colors.white, onTap: widget.onToggleLike, showLabel: !playing),
               const SizedBox(height: 16),
               if (!widget.nonPlayable) ...[
@@ -1137,6 +1592,35 @@ class _FeedSlideState extends State<_FeedSlide> {
                         BadgePill(srcName),
                         const SizedBox(width: 6),
                         Text('${widget.index + 1} / ${widget.total}', style: const TextStyle(color: Colors.white60, fontSize: 10)),
+                        if (widget.episodes.length > 1) ...[
+                          const SizedBox(width: 8),
+                          GestureDetector(
+                            key: const ValueKey('feed-episode-entry'),
+                            behavior: HitTestBehavior.opaque,
+                            onTap: widget.onEpisodes,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: const Color(0x66000000),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(color: const Color(0x33FFFFFF)),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '第 ${widget.currentEp} 集 / 共 ${widget.episodes.length} 集',
+                                    style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w600),
+                                  ),
+                                  if (widget.switchingEp != null) ...[
+                                    const SizedBox(width: 5),
+                                    const SizedBox(width: 9, height: 9, child: CircularProgressIndicator(strokeWidth: 1.4, color: Colors.white70)),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                     const SizedBox(height: 8),
@@ -1151,6 +1635,7 @@ class _FeedSlideState extends State<_FeedSlide> {
                 FeedBottomControls(
                   controller: c!,
                   onFullscreen: widget.onFullscreen,
+                  onSeeked: widget.onSeeked,
                 )
               else
                 const SizedBox(height: 14),
@@ -1187,7 +1672,8 @@ class _FeedSlideState extends State<_FeedSlide> {
 class FeedBottomControls extends StatefulWidget {
   final MhVideoController controller;
   final VoidCallback onFullscreen;
-  const FeedBottomControls({super.key, required this.controller, required this.onFullscreen});
+  final ValueChanged<Duration>? onSeeked;
+  const FeedBottomControls({super.key, required this.controller, required this.onFullscreen, this.onSeeked});
 
   @override
   State<FeedBottomControls> createState() => _FeedBottomControlsState();
@@ -1247,7 +1733,9 @@ class _FeedBottomControlsState extends State<FeedBottomControls> {
         },
         onHorizontalDragEnd: (_) {
           if (_dragRatio != null && durMs > 0) {
-            widget.controller.seekTo(Duration(milliseconds: (_dragRatio! * durMs).round()));
+            final target = Duration(milliseconds: (_dragRatio! * durMs).round());
+            widget.controller.seekTo(target);
+            widget.onSeeked?.call(target);
           }
           setState(() => _dragRatio = null);
         },
@@ -1352,7 +1840,11 @@ class _FeedBottomControlsState extends State<FeedBottomControls> {
               value: ratio,
               onChanged: (v) => setState(() => _dragRatio = v),
               onChangeEnd: (v) {
-                if (durMs > 0) widget.controller.seekTo(Duration(milliseconds: (v * durMs).round()));
+                if (durMs > 0) {
+                  final target = Duration(milliseconds: (v * durMs).round());
+                  widget.controller.seekTo(target);
+                  widget.onSeeked?.call(target);
+                }
                 setState(() => _dragRatio = null);
               },
             ),
@@ -1368,7 +1860,8 @@ class _Prepared {
   final String vid;
   final int epNo;
   final PlayInfo info;
-  const _Prepared({required this.it, required this.vid, required this.epNo, required this.info});
+  final String? epid;
+  const _Prepared({required this.it, required this.vid, required this.epNo, required this.info, this.epid});
 }
 
 /// 全屏回退地址：没有预解析结果时用裸 playUrl；走 m3u8 端点时显式 force_proxy=1。

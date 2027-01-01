@@ -10,7 +10,7 @@ import 'package:mediahub_app/api/mediahub_api.dart';
 import 'package:mediahub_app/data/sources.dart';
 import 'package:mediahub_app/models/models.dart';
 import 'package:mediahub_app/screens/detail_page.dart';
-import 'package:mediahub_app/screens/more_pages.dart';
+import 'package:mediahub_app/screens/favorites_page.dart';
 import 'package:mediahub_app/screens/source_workspace.dart';
 import 'package:mediahub_app/services/playback_settings.dart';
 import 'package:mediahub_app/services/route_prefs.dart';
@@ -150,18 +150,14 @@ void main() {
     });
   });
 
-  group('v5.10 单源底部「下载」', () {
-    testWidgets('cpt 底部下载进入下载记录页（JobsPage），不再弹提示', (tester) async {
+  group('v5.12 单源底部收敛（图集不占下载 tab）', () {
+    testWidgets('cpt 底栏为 列表/收藏/我的，不再有下载；点收藏进 FavoritesPage', (tester) async {
       _setPhone(tester);
       final cpt = sources.firstWhere((s) => s.key == 'cpt');
       final client = MockClient((req) async {
         final p = req.url.path;
         if (p == '/api/s/list') return _json({'items': const [], 'has_more': false});
-        if (p == '/api/jobs') {
-          return _json([
-            {'src': 'cpt', 'vid': 'g100', 'title': '图集任务', 'done': 1, 'total': 2, 'failed': 0, 'eps': const []},
-          ]);
-        }
+        if (p == '/api/taste/list') return _json({'items': const [], 'total': 0});
         if (p == '/api/ui/layout') return _json({});
         return _json({});
       });
@@ -170,16 +166,19 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 120));
 
-        final dl = find.byKey(const ValueKey('source-bottom-action-下载'));
-        expect(dl, findsOneWidget);
-        await tester.tap(dl);
+        expect(find.byKey(const ValueKey('source-bottom-action-下载')), findsNothing,
+            reason: '图集下载不再占底栏');
+        expect(find.byKey(const ValueKey('source-bottom-action-追更')), findsNothing);
+        expect(find.byKey(const ValueKey('source-bottom-tab-list')), findsOneWidget);
+        expect(find.byKey(const ValueKey('source-bottom-action-收藏')), findsOneWidget);
+        expect(find.byKey(const ValueKey('source-bottom-action-我的')), findsOneWidget);
+        expect(find.text('追更'), findsNothing);
+        expect(find.text('下载'), findsNothing);
+
+        await tester.tap(find.byKey(const ValueKey('source-bottom-action-收藏')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
-
-        expect(find.byType(JobsPage), findsOneWidget, reason: '底部下载应打开下载记录页');
-        expect(find.text('下载记录'), findsOneWidget);
-        expect(find.text('该源下载请在详情页操作'), findsNothing);
-        expect(find.text('图集任务'), findsOneWidget);
+        expect(find.byType(FavoritesPage), findsOneWidget, reason: '底栏收藏统一进 FavoritesPage');
       }, () => client);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 1));
