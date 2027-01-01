@@ -208,12 +208,18 @@ class _DetailPageState extends State<DetailPage> {
 
   /// 当前集的播放标识（与 PlayerPage 同一条推导规则：线路 > 单集 epid > 单集 id）。
   String _epidFor(MediaDetail d, int ep, String lineId) {
+    final e = _episodeFor(d, ep);
+    if (e != null) return e.playEpid(lineId: lineId, pageId: _vid);
+    return lineId;
+  }
+
+  Episode? _episodeFor(MediaDetail d, int ep) {
     for (var i = 0; i < d.eps.length; i++) {
       final e = d.eps[i];
       final no = e.ep > 0 ? e.ep : i + 1;
-      if (no == ep) return e.playEpid(lineId: lineId, pageId: _vid);
+      if (no == ep) return e;
     }
-    return lineId;
+    return null;
   }
 
   Future<void> _play({int ep = 1}) async {
@@ -236,19 +242,23 @@ class _DetailPageState extends State<DetailPage> {
     final targetEp = ep > 0 ? ep : 1;
     final line = d.lines.isNotEmpty ? d.lines[_lineIdx.clamp(0, d.lines.length - 1)] : const <String, String>{};
     final lineId = line['id'] ?? '';
+    // 帖子/图集 media 里内嵌的 http(s) 视频（caoliu 等）：直连播放，不走 /api/s/m3u8。
+    final directUrl = _episodeFor(d, targetEp)?.directUrl.trim() ?? '';
     // v5.1: 命中内存 playInfo 缓存时直接把 url/headers/route 交给播放器（即播分支），
     // 不再进解析态；未命中仍由 PlayerPage 页内解析。
     final manual = RoutePrefs.videoSync(widget.source.key);
     final epidNow = _epidFor(d, targetEp, lineId);
-    final cached = MediaHubApi.cachedPlayInfo(
-      widget.source.key,
-      _vid,
-      ep: targetEp,
-      epid: epidNow.isEmpty ? null : epidNow,
-      forceProxy: manual == 'proxy',
-      forceDirect: manual == 'direct',
-      forceClient: manual == 'client',
-    );
+    final cached = directUrl.isNotEmpty
+        ? null
+        : MediaHubApi.cachedPlayInfo(
+            widget.source.key,
+            _vid,
+            ep: targetEp,
+            epid: epidNow.isEmpty ? null : epidNow,
+            forceProxy: manual == 'proxy',
+            forceDirect: manual == 'direct',
+            forceClient: manual == 'client',
+          );
     // 点播放：隐藏临时 tag，播放器直接复用已缓存的 playInfo / 已预热的首片缓存
     _preloadReadyTimer?.cancel();
     _preloadFadeTimer?.cancel();
@@ -259,8 +269,8 @@ class _DetailPageState extends State<DetailPage> {
     // v4.4: 立即 push 播放器（loading 骨架在播放器内展示），解析 playInfo 交给 PlayerPage，
     // 不再 await 完再跳转，避免点播放 1~2 秒无反馈。解析失败在播放器内重试/换线路。
     final res = await Navigator.of(context).push<dynamic>(fadeScaleRoute(PlayerPage(
-      url: cached?.url ?? '',
-      headers: cached?.headers ?? const {},
+      url: directUrl.isNotEmpty ? directUrl : (cached?.url ?? ''),
+      headers: directUrl.isNotEmpty ? const {} : (cached?.headers ?? const {}),
       title: d.title,
       sourceName: widget.source.name,
       src: widget.source.key,
@@ -269,7 +279,7 @@ class _DetailPageState extends State<DetailPage> {
       lineId: lineId,
       lineKey: LastRouteStore.lineKey(line),
       cover: d.cover.isNotEmpty ? d.cover : widget.item.cover,
-      route: cached?.route ?? RoutePrefs.videoSync(widget.source.key) ?? 'proxy',
+      route: directUrl.isNotEmpty ? 'direct' : (cached?.route ?? RoutePrefs.videoSync(widget.source.key) ?? 'proxy'),
       initialEp: targetEp,
       episodes: d.eps,
       doneEps: _doneEps,
@@ -302,6 +312,11 @@ class _DetailPageState extends State<DetailPage> {
     final gen = ++_preloadGen;
     _preloadReadyTimer?.cancel();
     _preloadFadeTimer?.cancel();
+    // 内嵌直链视频（caoliu 等）不需要 /api/s/m3u8 解析，也不预热（播放器直接用直链）。
+    if ((_episodeFor(d, _curEp)?.directUrl.trim() ?? '').isNotEmpty) {
+      _preloadState = _PreloadTagState.hidden;
+      return;
+    }
     if (mounted) setState(() => _preloadState = _PreloadTagState.loading);
     try {
       final line = d.lines.isNotEmpty ? d.lines[_lineIdx.clamp(0, d.lines.length - 1)] : const <String, String>{};
@@ -528,7 +543,8 @@ class _DetailPageState extends State<DetailPage> {
     });
     final siteLink = d == null ? '' : (d.sourceUrl.isNotEmpty ? d.sourceUrl : MediaHubApi.siteUrl(widget.source.key, _vid));
     // 纯图集（无视频、未锁定/未下架）：显示「图集 N 张」，不显示播放按钮
-    final pureGallery = d != null && d.imgs.isNotEmpty && d.eps.isEmpty && !d.playable && !d.blocked;
+    final pureGallery = d != null && d.imgs.isNotEmpty && !d.playable && !d.blocked;
+    final canPlay = d != null && d.playable && !d.blocked;
     return Scaffold(
       backgroundColor: AppColors.bg,
       body: Stack(
@@ -627,7 +643,7 @@ class _DetailPageState extends State<DetailPage> {
                                       bottom: 10,
                                       child: BadgePill(d.blocked
                                           ? (d.paidVideo ? d.lockedLabel : '不可播放')
-                                          : (pureGallery ? '图集 ${d.imgs.length} 张' : '可播放')),
+                                          : (pureGallery ? '图集 ${d.imgs.length} 张' : (canPlay ? '可播放' : '不可播放'))),
                                     ),
                                     if (!d.blocked && _preloadState != _PreloadTagState.hidden)
                                       Positioned(

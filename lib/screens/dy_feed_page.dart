@@ -149,7 +149,7 @@ class _DyFeedPageState extends State<DyFeedPage> {
     }
     setState(() { if (was) { _liked.remove(i); } else { _liked.add(i); } });
     try {
-      await MediaHubApi.instance.tasteSet(src: it.src, vid: it.id, verdict: was ? '' : 'like', title: it.title, cover: it.cover, confirmed: was);
+      await MediaHubApi.instance.tasteSet(src: it.src.isNotEmpty ? it.src : widget.source.key, vid: it.id, verdict: was ? '' : 'like', title: it.title, cover: it.cover, confirmed: was);
     } catch (_) {
       if (mounted) setState(() { if (was) { _liked.add(i); } else { _liked.remove(i); } });
     }
@@ -175,6 +175,7 @@ class _DyFeedPageState extends State<DyFeedPage> {
             },
             itemBuilder: (_, i) => _FeedPage(
               item: widget.items[i],
+              srcKey: widget.items[i].src.isNotEmpty ? widget.items[i].src : widget.source.key,
               index: i,
               total: widget.items.length,
               controller: _controllers[i],
@@ -232,6 +233,8 @@ class _DyFeedPageState extends State<DyFeedPage> {
 
 class _FeedPage extends StatelessWidget {
   final MediaItem item;
+  /// 生效源 key（列表项可能不带 src，用外层 SourceDef.key 兜底，避免封面误走 dy 接口）。
+  final String srcKey;
   final int index;
   final int total;
   final MhVideoController? controller;
@@ -245,6 +248,7 @@ class _FeedPage extends StatelessWidget {
 
   const _FeedPage({
     required this.item,
+    required this.srcKey,
     required this.index,
     required this.total,
     required this.controller,
@@ -259,7 +263,7 @@ class _FeedPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final img = MediaHubApi.coverUrl(item.src.isNotEmpty ? item.src : 'dy', item);
+    final img = MediaHubApi.coverUrl(srcKey, item);
     final c = controller;
     final ready = c != null && c.value.isInitialized && !c.value.hasError;
     final playing = ready && c.value.isPlaying;
@@ -282,13 +286,13 @@ class _FeedPage extends StatelessWidget {
                 height: c.value.size.height > 0 ? c.value.size.height : 720,
                 child: PrivacyVideo(
                   sigma: 12,
-                  fallback: img.isNotEmpty ? RouteImage(src: item.src, url: img, fit: BoxFit.cover, errorWidget: const SizedBox.shrink()) : null,
+                  fallback: img.isNotEmpty ? RouteImage(src: srcKey, url: img, fit: BoxFit.cover, errorWidget: const SizedBox.shrink()) : null,
                   child: c.buildVideo(),
                 ),
               ),
             )
           else if (img.isNotEmpty)
-            PrivacyBlur(sigma: 12, child: RouteImage(src: item.src, url: img, fit: BoxFit.cover, errorWidget: const SizedBox.shrink())),
+            PrivacyBlur(sigma: 12, child: RouteImage(src: srcKey, url: img, fit: BoxFit.cover, errorWidget: const SizedBox.shrink())),
           const DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(

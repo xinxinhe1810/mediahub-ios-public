@@ -7,6 +7,8 @@ import '../models/history_item.dart';
 import '../models/models.dart';
 import '../theme/tokens.dart';
 import '../widgets/route_image.dart';
+import 'author_gallery_pages.dart';
+import 'board98_page.dart';
 import 'detail_page.dart';
 
 /// 观看记录：GET /api/history，卡片列表；点条目进详情；右上「清空」。
@@ -95,7 +97,34 @@ class _HistoryPageState extends State<HistoryPage> {
   }
 
   Future<void> _open(HistoryItem it) async {
-    final rawSrc = it.src == 't98' ? '98t' : it.src;
+    final rawSrc = canonicalSrc(it.src);
+    // 98堂帖子：/api/s/detail 返回的是不可播的帖子结构（真实内容是图文/磁力），
+    // 必须进 Thread98Page；历史记录里 src 可能是 t98，先归一。
+    if (rawSrc == '98t' || it.kind == 'post') {
+      await Navigator.of(context).push(CupertinoPageRoute(
+        builder: (_) => Thread98Page(tid: it.id, title: it.title.isEmpty ? it.id : it.title),
+      ));
+      if (mounted) _load();
+      return;
+    }
+    // 本地图集：没有 /api/s/detail 详情，走 GalleryDetailPage（按 gid 读 /api/gal/*）。
+    if (rawSrc == 'gal') {
+      final gid = int.tryParse(it.id) ?? 0;
+      if (gid > 0) {
+        var count = 0;
+        try {
+          final list = await MediaHubApi.instance.galList();
+          final hit = list.where((g) => int.tryParse('${g['id']}') == gid).firstOrNull;
+          count = int.tryParse('${hit?['count'] ?? 0}') ?? 0;
+        } catch (_) {}
+        if (!mounted) return;
+        await Navigator.of(context).push(CupertinoPageRoute(
+          builder: (_) => GalleryDetailPage(gid: gid, name: it.title.isEmpty ? '图集 $gid' : it.title, count: count),
+        ));
+        if (mounted) _load();
+        return;
+      }
+    }
     final src = findSource(rawSrc) ??
         SourceDef(
           key: rawSrc,

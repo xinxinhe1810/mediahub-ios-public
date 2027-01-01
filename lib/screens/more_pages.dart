@@ -7,6 +7,7 @@ import '../models/models.dart';
 import '../theme/tokens.dart';
 import '../widgets/download_job_row.dart';
 import '../widgets/route_image.dart';
+import 'board98_page.dart';
 import 'detail_page.dart';
 
 /// 洗版来源 tag（API 新字段 src）：mt→馒头 / 98→98堂 / 空→不显示。
@@ -52,9 +53,13 @@ String washPctText(String status, num pct) {
 
 void _openRowDetail(BuildContext context, String srcKey, String vid, String title) {
   if (srcKey.isEmpty || vid.isEmpty) return;
-  final raw = srcKey == 't98' ? '98t' : srcKey;
+  final raw = canonicalSrc(srcKey);
+  if (raw == '98t') {
+    Navigator.of(context).push(CupertinoPageRoute(builder: (_) => Thread98Page(tid: vid, title: title.isEmpty ? vid : title)));
+    return;
+  }
   final src = findSource(raw) ?? SourceDef(key: raw, name: raw, group: '其他', desc: '', layout: 'poster', ratio: 'video', actions: const [], tabs: const [TabDef('new', '最新')]);
-  final item = MediaItem(id: vid, title: title.isEmpty ? vid : title, cover: '', src: srcKey);
+  final item = MediaItem(id: vid, title: title.isEmpty ? vid : title, cover: '', src: raw);
   Navigator.of(context).push(CupertinoPageRoute(builder: (_) => DetailPage(source: src, item: item)));
 }
 

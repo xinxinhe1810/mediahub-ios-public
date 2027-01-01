@@ -10,6 +10,7 @@ import '../widgets/glass_surface.dart';
 import '../widgets/media_card.dart';
 import '../widgets/privacy_eye.dart';
 import 'board98_page.dart';
+import 'author_gallery_pages.dart';
 import 'detail_page.dart';
 import 'dy_feed_page.dart';
 import 'profile_page.dart';
@@ -103,6 +104,13 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
     return _tab;
   }
 
+  /// 请求用的 kind：dy 的推荐 tab 在服务端只认空 kind（Web 也发 kind=''），
+  /// 发 'rec' 会拿到空列表导致源页默认一片空白。
+  String get _requestKind {
+    if (_listKind == 'rec' && widget.source.key == 'dy') return '';
+    return _listKind;
+  }
+
   /// 二级分类随列表请求携带的筛选参数：cats=多选名；id=单选主分类（tx 等源按 id 过滤）。
   Map<String, String> get _catQuery {
     final picked = _pickedCats;
@@ -174,12 +182,22 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
       setState(() => _loadingMore = true);
     }
     try {
-      final res = widget.source.key == 'local'
+      var res = widget.source.key == 'local'
           ? await MediaHubApi.instance.localList(page: _page, cat: _lsCat, pref: _lsPref)
-          : await MediaHubApi.instance.list(widget.source.key, _listKind, page: _page, extra: _catQuery);
+          : await MediaHubApi.instance.list(widget.source.key, _requestKind, page: _page, extra: _catQuery);
+      // 推荐 tab 发 kind=rec 遇到空列表时，用服务端 Web 同款空 kind 再取一次（个别源只认空 kind）。
+      if (res.items.isEmpty && _page == 1 && _listKind == 'rec' && _requestKind != '') {
+        final alt = await MediaHubApi.instance.list(widget.source.key, '', page: _page, extra: _catQuery);
+        if (alt.items.isNotEmpty) res = alt;
+      }
       if (!mounted || rid != _requestId) return;
       final seen = _items.map((e) => e.id).toSet();
-      final add = res.items.where((e) => !seen.contains(e.id)).toList();
+      // 不少源（tx/hg/yg/hv/hjw/cos/av）的列表项不带 src：回填当前源 key，
+      // 否则封面（dy 兜底）与收藏（src 为空）都会写错。
+      final add = res.items
+          .where((e) => !seen.contains(e.id))
+          .map((e) => e.src.isEmpty ? e.withSrc(widget.source.key) : e)
+          .toList();
       setState(() {
         _items.addAll(add);
         _hasMore = res.hasMore && add.isNotEmpty;
@@ -277,12 +295,21 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
   }
 
   /// 单源推荐流：推荐 tab 整屏竖向 feed（不再渲染 GridView）。
-  bool get _isRecFeed => widget.source.key != '98t' && _hasRecTabs && _tab == _recTab!.key;
+  /// 仅视频类源启用：cos 等图集源 ratio=image，其 rec 是相册列表，不能当视频流播。
+  bool get _isRecFeed => widget.source.isVideoRatio && widget.source.key != '98t' && _hasRecTabs && _tab == _recTab!.key;
 
   void _open(MediaItem item) {
     if (widget.source.key == 'dy') {
       Navigator.of(context).push(CupertinoPageRoute(
         builder: (_) => DyFeedPage(source: widget.source, items: _items, initialIndex: _items.indexOf(item).clamp(0, _items.length - 1)),
+      ));
+      return;
+    }
+    // 海角网「热门作者」榜返回的是作者卡（author 标记=1，id 是作者 id，不是视频 id）：
+    // 点进去应看该作者的全部作品，按作品 id 调详情接口会得到空详情。
+    if (widget.source.key == 'hjw' && _tab == 'rank' && item.author.isNotEmpty) {
+      Navigator.of(context).push(CupertinoPageRoute(
+        builder: (_) => AuthorPage(src: 'hjw', name: item.title, authorId: item.id),
       ));
       return;
     }

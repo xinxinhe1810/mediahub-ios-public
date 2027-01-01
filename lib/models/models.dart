@@ -145,14 +145,39 @@ class Episode {
   final String epid;
   /// 单集封面（如 cos 的 poster），无则回退到详情页封面。
   final String cover;
-  const Episode({required this.id, required this.ep, required this.title, this.epid = '', this.cover = ''});
+  /// 帖子内嵌视频（如 caoliu 的 media.kind=video、soul 的 play_url/video_url）的原始直链：
+  /// 这类地址不走 /api/s/m3u8（服务端未声明 play 能力会 404），播放器直接用该地址。
+  final String directUrl;
+  const Episode({
+    required this.id,
+    required this.ep,
+    required this.title,
+    this.epid = '',
+    this.cover = '',
+    this.directUrl = '',
+  });
   factory Episode.fromJson(Map<String, dynamic> j) => Episode(
         id: '${j['id'] ?? j['ep'] ?? ''}',
         ep: int.tryParse('${j['ep'] ?? 0}') ?? 0,
         title: '${j['title'] ?? ''}',
         epid: '${j['epid'] ?? j['ep_id'] ?? ''}'.trim(),
         cover: '${j['cover'] ?? j['poster'] ?? ''}'.trim(),
+        directUrl: _directVideoUrl(j),
       );
+
+  /// media 条目里的内嵌视频直链：play_url / video_url 优先，其次 http(s) 的视频文件 url。
+  static String _directVideoUrl(Map<String, dynamic> j) {
+    for (final k in const ['play_url', 'video_url']) {
+      final v = '${j[k] ?? ''}'.trim();
+      if (v.startsWith('http://') || v.startsWith('https://')) return v;
+    }
+    final u = '${j['url'] ?? ''}'.trim();
+    if ((u.startsWith('http://') || u.startsWith('https://')) &&
+        RegExp(r'\.(m3u8|mp4|m4v|mov|webm|mkv|flv|ts)(\?|$)', caseSensitive: false).hasMatch(u)) {
+      return u;
+    }
+    return '';
+  }
 
   /// 单集播放标识的统一推导规则（详情页与 PlayerPage 切集共用）：
   /// 1. 手动线路/线路 id 优先（与服务端 lines 语义一致）；
@@ -328,6 +353,7 @@ class MediaDetail {
           title: title.isNotEmpty ? title : '视频 ${i + 1}',
           epid: epidRaw.isNotEmpty ? epidRaw : url,
           cover: cover,
+          directUrl: Episode._directVideoUrl(m),
         ));
       }
     }

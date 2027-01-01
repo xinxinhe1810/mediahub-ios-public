@@ -9,6 +9,7 @@ import '../models/models.dart';
 import '../theme/tokens.dart';
 import '../services/ui_layout.dart';
 import '../widgets/media_card.dart';
+import 'board98_page.dart';
 import 'detail_page.dart';
 
 class AggSearchPage extends StatefulWidget {
@@ -98,7 +99,8 @@ class _AggSearchPageState extends State<AggSearchPage> {
       final seen = _items.map((e) => '${e.src}/${e.id}').toSet();
       for (final x in raw.whereType<Map>()) {
         final j = x.cast<String, dynamic>();
-        final src = '${j['src'] ?? ''}';
+        // 桥接搜索里 98堂 的 src 是 t98，归一成客户端 key 98t。
+        final src = canonicalSrc('${j['src'] ?? ''}');
         final vid = '${j['vid'] ?? j['id'] ?? ''}';
         if (vid.isEmpty || !seen.add('$src/$vid')) continue;
         _items.add(MediaItem(
@@ -106,8 +108,9 @@ class _AggSearchPageState extends State<AggSearchPage> {
           title: '${j['title'] ?? vid}',
           cover: '${j['cover'] ?? ''}',
           src: src,
+          type: '${j['type'] ?? j['kind'] ?? ''}',
           author: '${j['author'] ?? ''}',
-          sub: _names[src] ?? src,
+          sub: _names[src] ?? _names['${j['src'] ?? ''}'] ?? src,
         ));
       }
       _rev = (d['rev'] is num) ? (d['rev'] as num).toInt() : _rev;
@@ -193,14 +196,33 @@ class _AggSearchPageState extends State<AggSearchPage> {
                     ),
                     itemBuilder: (_, i) {
                       final it = _items[i];
-                      final src = findSource(it.src);
+                      final known = findSource(it.src);
+                      // 桥接/插件源可能不在内置注册表（如 xxc），也必须能进详情，不能吞掉点击。
+                      final src = known ??
+                          SourceDef(
+                            key: it.src,
+                            name: _names[it.src] ?? it.src,
+                            group: '其他',
+                            desc: '',
+                            layout: 'poster',
+                            ratio: it.type == 'image' ? 'image' : 'video',
+                            actions: const [],
+                            tabs: const [TabDef('new', '最新')],
+                          );
                       return MediaCard(
                         item: it,
                         src: it.src,
                         videoRatio: true,
                         onTap: () {
-                          if (src == null) return;
-                          Navigator.of(context).push(CupertinoPageRoute(builder: (_) => DetailPage(source: src, item: it)));
+                          if (it.src == '98t') {
+                            Navigator.of(context).push(CupertinoPageRoute(
+                              builder: (_) => Thread98Page(tid: it.id, title: it.title),
+                            ));
+                            return;
+                          }
+                          Navigator.of(context).push(CupertinoPageRoute(
+                            builder: (_) => DetailPage(source: src, item: it),
+                          ));
                         },
                       );
                     },

@@ -39,3 +39,11 @@ const sources = <SourceDef>[
 ];
 
 SourceDef? findSource(String key){ for(final s in sources){ if(s.key==key) return s; } return null; }
+
+/// 源别名归一：搜索/历史/桥接接口里 98堂 会出现 `t98`，客户端注册 key 是 `98t`。
+/// 不归一会导致详情接口按 `src=t98` 取到不可播结构、或路由判断失效。
+String canonicalSrc(String src) {
+  final s = src.trim();
+  if (s == 't98') return '98t';
+  return s;
+}

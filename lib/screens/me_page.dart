@@ -69,7 +69,7 @@ class _MePageState extends State<MePage> {
 
   MediaItem _itemOf(Map<String, dynamic> r) {
     final id = '${r['id'] ?? r['vid'] ?? ''}';
-    final src = '${r['src'] ?? ''}';
+    final src = canonicalSrc('${r['src'] ?? ''}');
     final title = '${r['title'] ?? id}';
     final sub = _tab == 'sub'
         ? '${_srcName(src)} · ${r['total_eps'] ?? 0} 集 · 本地 ${r['local_eps'] ?? 0} · 待下 ${r['pending_eps'] ?? 0}'
@@ -108,7 +108,7 @@ class _MePageState extends State<MePage> {
 
   Future<void> _open(Map<String, dynamic> r) async {
     final it = _itemOf(r);
-    if (it.id.isEmpty) return;
+    if (it.id.isEmpty || it.src.isEmpty) return;
     if (it.src == 'gal') {
       final gid = int.tryParse(it.id) ?? 0;
       if (gid > 0) {

@@ -118,7 +118,14 @@ class _FavoritesPageState extends State<FavoritesPage> {
   }
 
   Future<void> _openDetail(Map<String, dynamic> it, String srcKey, String id) async {
-    final normalized = srcKey == 't98' ? '98t' : srcKey;
+    final normalized = canonicalSrc(srcKey);
+    if (normalized == '98t') {
+      if (!mounted) return;
+      await Navigator.of(context).push(CupertinoPageRoute(
+        builder: (_) => Thread98Page(tid: id.isNotEmpty ? id : '${it['id']}', title: '${it['title'] ?? it['id']}'),
+      ));
+      return;
+    }
     final src = findSource(normalized) ?? SourceDef(key: normalized, name: normalized, group: '其他', desc: '', layout: 'poster', ratio: 'video', actions: const [], tabs: const [TabDef('new', '最新')]);
     final item = MediaItem(
       id: id.isNotEmpty ? id : '${it['id']}',
@@ -133,7 +140,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
 
   Future<void> _open(Map<String, dynamic> it) async {
     final rawSrc = '${it['src']}';
-    final normalized = rawSrc == 't98' ? '98t' : rawSrc;
+    final normalized = canonicalSrc(rawSrc);
     final kind = '${it['kind'] ?? ''}'.trim();
     // 1) 服务端返回的 url 最准（98t 帖子 / 图集 / 带 ep 的详情链接都靠它，客户端拼不出来）
     final url = '${it['url'] ?? ''}'.trim();

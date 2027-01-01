@@ -314,10 +314,11 @@ class _AggListPageState extends State<AggListPage> {
   }
 
   SourceDef _sourceFor(MediaItem it) {
-    return findSource(it.src) ??
+    final key = canonicalSrc(it.src);
+    return findSource(key) ??
         SourceDef(
-          key: it.src,
-          name: it.sub.isNotEmpty ? it.sub.split(' · ').first : it.src,
+          key: key,
+          name: it.sub.isNotEmpty ? it.sub.split(' · ').first : key,
           group: '其他',
           desc: '',
           layout: 'poster',
@@ -328,7 +329,7 @@ class _AggListPageState extends State<AggListPage> {
   }
 
   void _open(MediaItem it) {
-    if (it.src == '98t') {
+    if (canonicalSrc(it.src) == '98t') {
       Navigator.of(context).push(CupertinoPageRoute(builder: (_) => Thread98Page(tid: it.id, title: it.title)));
       return;
     }

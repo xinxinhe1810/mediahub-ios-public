@@ -9,6 +9,7 @@ import '../services/ui_layout.dart';
 import '../widgets/media_card.dart';
 import '../widgets/route_image.dart';
 import '../widgets/privacy_eye.dart';
+import 'board98_page.dart';
 import 'detail_page.dart';
 
 /// 标签列表页：src 为空=全站标签广场，否则=单源标签聚合。
@@ -173,9 +174,15 @@ class _TagItemsPageState extends State<TagItemsPage> {
   }
 
   void _open(MediaItem it) {
-    final src = findSource(it.src) ?? SourceDef(
-      key: it.src.isNotEmpty ? it.src : (widget.src ?? ''),
-      name: it.src.isNotEmpty ? it.src : (widget.src ?? ''),
+    final key = canonicalSrc(it.src.isNotEmpty ? it.src : (widget.src ?? ''));
+    if (key.isEmpty || it.id.isEmpty) return;
+    if (key == '98t') {
+      Navigator.of(context).push(CupertinoPageRoute(builder: (_) => Thread98Page(tid: it.id, title: it.title)));
+      return;
+    }
+    final src = findSource(key) ?? SourceDef(
+      key: key,
+      name: key,
       group: '其他', desc: '', layout: 'poster', ratio: 'video', actions: const [],
       tabs: const [TabDef('new', '最新')],
     );
@@ -210,7 +217,7 @@ class _TagItemsPageState extends State<TagItemsPage> {
                   ),
                   itemBuilder: (_, i) {
                     final it = _items[i];
-                    return MediaCard(item: it, src: it.src.isNotEmpty ? it.src : (widget.src ?? ''), videoRatio: false, onTap: () => _open(it));
+                    return MediaCard(item: it, src: canonicalSrc(it.src.isNotEmpty ? it.src : (widget.src ?? '')), videoRatio: false, onTap: () => _open(it));
                   },
                 ),
     );

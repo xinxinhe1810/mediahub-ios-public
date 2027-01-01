@@ -211,6 +211,13 @@ class _PlayerPageState extends State<PlayerPage> {
           forceClient: manual == 'client',
           preferRoute: manual == null ? preferRoute : null);
 
+  /// 单集播放地址解析：内嵌直链（caoliu 等）直接用原地址，其余按 playInfo 走服务端。
+  Future<PlayInfo> _infoForEpisode(Episode? ep, int epNo, {String? manual, String? preferRoute}) {
+    final direct = ep?.directUrl.trim() ?? '';
+    if (direct.isNotEmpty) return Future.value(PlayInfo(direct, const {}, 'direct'));
+    return _playInfoFor(ep: epNo, epid: _epidOrNull(ep, epNo), manual: manual, preferRoute: preferRoute);
+  }
+
   /// 播放成功写回该源上次成功线路（local 不记录，不影响本地直链）。
   Future<void> _rememberRoute(PlayInfo info) async {
     if (info.route == 'local') return;
@@ -275,7 +282,7 @@ class _PlayerPageState extends State<PlayerPage> {
       final manual = _manualPref ?? await RoutePrefs.manualVideo(widget.src);
       final last = manual == null ? await LastRouteStore.get(widget.src) : null;
       // 走 playInfo 预热缓存（_prefetchNext 已提前解析并 HEAD 预热）；命中时不回源
-      final info = await _playInfoFor(ep: targetEp, epid: _epidOrNull(ep, targetEp), manual: manual, preferRoute: last?.route);
+      final info = await _infoForEpisode(ep, targetEp, manual: manual, preferRoute: last?.route);
       unawaited(_rememberRoute(info));
       final savedSec = await PlaybackResume.load(widget.src, widget.id, ep: targetEp);
       nextCtrl = _makeController(info.url, info.headers);
@@ -455,13 +462,7 @@ class _PlayerPageState extends State<PlayerPage> {
     unawaited(() async {
       try {
         final last = manual == null ? await LastRouteStore.get(widget.src) : null;
-        final info = await MediaHubApi.instance.playInfo(widget.src, widget.id,
-            ep: nextEp,
-            epid: _epidOrNull(widget.episodes[idx + 1], nextEp),
-            forceProxy: manual == 'proxy',
-            forceDirect: manual == 'direct',
-            forceClient: manual == 'client',
-            preferRoute: manual == null ? last?.route : null);
+        final info = await _infoForEpisode(widget.episodes[idx + 1], nextEp, manual: manual, preferRoute: last?.route);
         if (!mounted) return;
         if (PlayerPage.debugControllerFactory == null && LocalHlsProxy.isHeadProbeCandidate(info.url)) {
           await LocalHlsProxy.instance.headProbe(info.url, info.headers);
@@ -502,13 +503,7 @@ class _PlayerPageState extends State<PlayerPage> {
       final manual = RoutePrefs.videoSync(widget.src) ?? await RoutePrefs.manualVideo(widget.src);
       _manualPref = manual;
       final last = manual == null ? await LastRouteStore.get(widget.src) : null;
-      final info = await MediaHubApi.instance.playInfo(widget.src, widget.id,
-          ep: _curEp,
-          epid: _epidOrNull(_episodeAt(_curEp), _curEp),
-          forceProxy: manual == 'proxy',
-          forceDirect: manual == 'direct',
-          forceClient: manual == 'client',
-          preferRoute: manual == null ? last?.route : null);
+      final info = await _infoForEpisode(_episodeAt(_curEp), _curEp, manual: manual, preferRoute: manual == null ? last?.route : null);
       if (!mounted) return;
       _url = info.url;
       _headers = info.headers;

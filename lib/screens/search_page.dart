@@ -7,6 +7,7 @@ import '../models/models.dart';
 import '../theme/tokens.dart';
 import '../services/ui_layout.dart';
 import '../widgets/media_card.dart';
+import 'board98_page.dart';
 import 'detail_page.dart';
 
 class SearchPage extends StatefulWidget {
@@ -79,10 +80,17 @@ class _SearchPageState extends State<SearchPage> {
         rows = await MediaHubApi.instance.search(_src, q);
       }
       if (!mounted || seq != _seq) return;
+      // 统一源 key：/api/search/sources 和 /api/s/search 对 98堂 用的是 t98，
+      // 客户端/详情接口认的是 98t；否则 src 对不上导致详情/封面/路由全错。
+      final normalized = <MediaItem>[];
+      for (final r in rows) {
+        final canon = canonicalSrc(r.src.isNotEmpty ? r.src : (_src == 'all' ? '' : _src));
+        normalized.add(canon != r.src ? r.withSrc(canon) : r);
+      }
       setState(() {
-        _items = rows;
+        _items = normalized;
         _loading = false;
-        if (rows.isEmpty) _err = '没搜到（源站可能限流，过会儿再试或换个源）';
+        if (normalized.isEmpty) _err = '没搜到（源站可能限流，过会儿再试或换个源）';
       });
     } catch (e) {
       if (!mounted || seq != _seq) return;
@@ -94,9 +102,10 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   SourceDef _sourceFor(MediaItem it) {
-    return findSource(it.src.isNotEmpty ? it.src : _src) ??
+    final key = canonicalSrc(it.src.isNotEmpty ? it.src : (_src == 'all' ? '' : _src));
+    return findSource(key) ??
         SourceDef(
-          key: it.src.isNotEmpty ? it.src : _src,
+          key: key,
           name: _src,
           group: '其他',
           desc: '',
@@ -105,6 +114,19 @@ class _SearchPageState extends State<SearchPage> {
           actions: const [],
           tabs: const [TabDef('new', '最新')],
         );
+  }
+
+  void _open(MediaItem it) {
+    // 98堂搜索结果（src 已归一为 98t）是帖子，只能进 Thread98Page。
+    if (canonicalSrc(it.src) == '98t' || it.type == 'article') {
+      Navigator.of(context).push(CupertinoPageRoute(
+        builder: (_) => Thread98Page(tid: it.id, title: it.title),
+      ));
+      return;
+    }
+    Navigator.of(context).push(CupertinoPageRoute(
+      builder: (_) => DetailPage(source: _sourceFor(it), item: it),
+    ));
   }
 
   @override
@@ -204,11 +226,9 @@ class _SearchPageState extends State<SearchPage> {
                                 final it = _items[i];
                                 return MediaCard(
                                   item: it,
-                                  src: it.src.isNotEmpty ? it.src : _src,
+                                  src: it.src.isNotEmpty ? canonicalSrc(it.src) : _src,
                                   videoRatio: true,
-                                  onTap: () => Navigator.of(context).push(CupertinoPageRoute(
-                                    builder: (_) => DetailPage(source: _sourceFor(it), item: it),
-                                  )),
+                                  onTap: () => _open(it),
                                 );
                               },
                             ),
