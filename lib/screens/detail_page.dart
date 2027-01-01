@@ -31,7 +31,10 @@ import 'player_page.dart';
 class DetailPage extends StatefulWidget {
   final SourceDef source;
   final MediaItem item;
-  const DetailPage({super.key, required this.source, required this.item});
+
+  /// 从收藏/历史等带 ?ep=N 入口进来时定位到该集（<=0 用默认第 1 集）。
+  final int initialEp;
+  const DetailPage({super.key, required this.source, required this.item, this.initialEp = 0});
 
   /// 测试注入：替换首片预热实现（用于控制「预加载中 → 就绪」tag 状态变化时机）。
   static Future<void> Function(PlayInfo info)? debugWarmHook;
@@ -67,6 +70,7 @@ class _DetailPageState extends State<DetailPage> {
 
   Set<int> _doneEps = {};
   int _curEp = 1; // 详情页当前选集，仅用于高亮；播放统一进 PlayerPage 竖屏全屏
+  int? _pendingInitialEp; // 等详情返回后按 initialEp 定位（收藏/历史 ?ep=N）
   String? _verdict;
   bool _tasteBusy = false;
   bool _subbed = false;
@@ -91,6 +95,10 @@ class _DetailPageState extends State<DetailPage> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialEp > 0) {
+      _curEp = widget.initialEp;
+      _pendingInitialEp = widget.initialEp;
+    }
     _scroll.addListener(_onScroll);
     _load();
   }
@@ -139,6 +147,13 @@ class _DetailPageState extends State<DetailPage> {
         } catch (_) {}
       }
       if (!mounted) return;
+      // 收藏/历史带 ?ep=N：详情返回后若该集存在就定位到它，否则回退第 1 集。
+      if (_pendingInitialEp != null) {
+        final want = _pendingInitialEp!;
+        final exists = d.eps.any((e) => (e.ep > 0 ? e.ep : 1) == want);
+        _curEp = exists ? want : 1;
+        _pendingInitialEp = null;
+      }
       setState(() {
         _detail = d;
         _loading = false;
@@ -1130,7 +1145,14 @@ class _DetailPageState extends State<DetailPage> {
     }
     if (d.eps.isEmpty && !d.playable) return;
     final all = d.eps.isNotEmpty
-        ? d.eps.map((e) => {'ep': e.ep > 0 ? e.ep : 1, 'id': e.id}).cast<Map<String, dynamic>>().toList()
+        ? [
+            for (final e in d.eps)
+              {
+                'ep': e.ep > 0 ? e.ep : 1,
+                'id': e.id,
+                if (e.directUrl.isNotEmpty) 'direct_url': e.directUrl,
+              }
+          ]
         : [
             {'ep': 1, 'id': _vid}
           ];
@@ -1214,7 +1236,23 @@ class _DetailPageState extends State<DetailPage> {
     if (d == null) return;
     setState(() => _dlBusy = true);
     try {
-      await MediaHubApi.instance.sDownload(src: widget.source.key, id: _vid, title: d.title, eps: eps);
+      // 内嵌直链（草榴 media 视频等）没有插件下载能力，走 /api/s/dl_url 直接拉流。
+      final directs = eps.where((e) => '${e['direct_url'] ?? ''}'.trim().isNotEmpty).toList();
+      if (directs.isNotEmpty) {
+        for (final e in directs) {
+          final u = '${e['direct_url']}'.trim();
+          final seg = Uri.tryParse(u)?.pathSegments.where((s) => s.isNotEmpty).toList() ?? const <String>[];
+          final name = seg.isNotEmpty ? seg.last : '';
+          final r = await MediaHubApi.instance.sDownloadUrl(url: u, title: d.title, name: name);
+          if (r['ok'] != true) throw Exception('${r['msg'] ?? '直链下载入队失败'}');
+        }
+        final rest = eps.where((e) => '${e['direct_url'] ?? ''}'.trim().isEmpty).toList();
+        if (rest.isNotEmpty) {
+          await MediaHubApi.instance.sDownload(src: widget.source.key, id: _vid, title: d.title, eps: rest);
+        }
+      } else {
+        await MediaHubApi.instance.sDownload(src: widget.source.key, id: _vid, title: d.title, eps: eps);
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text('已加入下载队列 ${eps.length} 集'),
@@ -1309,7 +1347,14 @@ class _DetailPageState extends State<DetailPage> {
     final m = _imgMetaAt(d, i);
     if (m == null) return;
     final vid = (m['vid'] ?? '').trim();
-    if (vid.isEmpty) return;
+    final link = (m['link'] ?? '').trim();
+    if (vid.isEmpty) {
+      // 只有外链（如 mds 图文跳源站/草榴帖链接）：与 Web 一致，用外部浏览器打开。
+      if (link.startsWith('http://') || link.startsWith('https://')) {
+        unawaited(launchUrl(Uri.parse(link), mode: LaunchMode.externalApplication));
+      }
+      return;
+    }
     final targetSrcKey = widget.source.key == 'caoliu' ? 'caoliu' : 'mds';
     final targetSrc = findSource(targetSrcKey) ?? widget.source;
     final childItem = MediaItem(

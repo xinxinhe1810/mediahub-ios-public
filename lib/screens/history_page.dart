@@ -144,7 +144,7 @@ class _HistoryPageState extends State<HistoryPage> {
       type: it.kind.isEmpty ? 'video' : it.kind,
     );
     await Navigator.of(context).push(CupertinoPageRoute(
-      builder: (_) => DetailPage(source: src, item: item),
+      builder: (_) => DetailPage(source: src, item: item, initialEp: it.ep > 0 ? it.ep : 0),
     ));
     if (mounted) _load();
   }

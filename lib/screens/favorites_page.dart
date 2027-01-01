@@ -87,7 +87,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
       return true;
     }
     if (segs.first == 'v' && segs.length >= 3) {
-      await _openDetail(it, segs[1], segs[2]);
+      await _openDetail(it, segs[1], segs[2], ep: int.tryParse(uri.queryParameters['ep'] ?? '') ?? 0);
       return true;
     }
     if (segs.first == 'thread' && segs.length >= 2) {
@@ -117,7 +117,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
     ));
   }
 
-  Future<void> _openDetail(Map<String, dynamic> it, String srcKey, String id) async {
+  Future<void> _openDetail(Map<String, dynamic> it, String srcKey, String id, {int ep = 0}) async {
     final normalized = canonicalSrc(srcKey);
     if (normalized == '98t') {
       if (!mounted) return;
@@ -134,8 +134,9 @@ class _FavoritesPageState extends State<FavoritesPage> {
       src: normalized,
       type: '${it['kind'] ?? 'video'}',
     );
+    final epNo = ep > 0 ? ep : (int.tryParse('${it['ep'] ?? ''}') ?? 0);
     if (!mounted) return;
-    await Navigator.of(context).push(CupertinoPageRoute(builder: (_) => DetailPage(source: src, item: item)));
+    await Navigator.of(context).push(CupertinoPageRoute(builder: (_) => DetailPage(source: src, item: item, initialEp: epNo)));
   }
 
   Future<void> _open(Map<String, dynamic> it) async {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
@@ -220,6 +222,7 @@ class _Thread98PageState extends State<Thread98Page> {
   Map<String, dynamic>? _d;
   bool _loading = true;
   bool _crawling = false;
+  bool _histDone = false;
   String _crawlMsg = '';
 
   @override
@@ -231,6 +234,19 @@ class _Thread98PageState extends State<Thread98Page> {
   Future<void> _load() async {
     try {
       final d = await MediaHubApi.instance.t98Thread(widget.tid);
+      if (!_histDone) {
+        _histDone = true;
+        final imgs = (d['imgs'] is List) ? (d['imgs'] as List) : const [];
+        final cover = imgs.isNotEmpty ? '${imgs.first}' : '';
+        final t = '${d['title'] ?? ''}'.trim();
+        unawaited(MediaHubApi.instance.historyAdd(
+          src: '98t',
+          id: widget.tid,
+          title: t.isNotEmpty ? t : widget.title,
+          cover: cover,
+          kind: 'post',
+        ));
+      }
       if (mounted) setState(() { _d = d; _loading = false; });
     } catch (_) {
       if (mounted) setState(() => _loading = false);

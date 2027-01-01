@@ -1504,6 +1504,12 @@ extension MediaHubDownloadSubApi on MediaHubApi {
     await postJson('/api/s/download', {'src': src, 'id': id, 'title': title, 'eps': eps});
   }
 
+  /// 直链视频下载（草榴内嵌 mp4 等无插件下载能力的源）→ /api/s/dl_url。
+  Future<Map<String, dynamic>> sDownloadUrl({required String url, String title = '', String name = ''}) async {
+    final r = await postJson('/api/s/dl_url', {'url': url, 'title': title, 'name': name});
+    return r is Map ? r.cast<String, dynamic>() : <String, dynamic>{};
+  }
+
   Future<void> subAdd({required String src, required String vid, required String title}) async {
     await postJson('/api/sub/add', {'src': src, 'vid': vid, 'title': title});
   }
