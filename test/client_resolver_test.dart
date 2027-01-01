@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mediahub_app/services/client_resolver.dart';
+import 'package:mediahub_app/models/models.dart';
 
 void main() {
   group('ClientResolver declarative direct resolution', () {
@@ -71,6 +72,60 @@ void main() {
       expect(resolver.isCoolingDown('tx'), isTrue);
       final skipped = await resolver.tryResolvePlay('tx', '42', httpGet: (_, __, ___) async => '{"data":{"streams":[{"m3u8":"https://x/1.m3u8"}]}}');
       expect(skipped, isNull);
+    });
+
+    test('url passthrough rule + stripPrefix (tx/hv)', () async {
+      final resolver = ClientResolver.instance;
+      resolver.loadRulesFromJson({
+        'rules': [
+          {
+            'source': 'tx',
+            'enabled': true,
+            'allowedHosts': ['t.5gcdn.xyz'],
+            'headers': {'Referer': 'https://tangxin01.xyz/'},
+            'play': {
+              'urlTemplate': 'https://t.5gcdn.xyz/videos/{id}/index.m3u8',
+              'extract': {'type': 'url'},
+            },
+          },
+          {
+            'source': 'hv',
+            'enabled': true,
+            'allowedHosts': ['huang.video'],
+            'play': {
+              'urlTemplate': 'https://huang.video/videos/{id}',
+              'stripPrefix': 'v',
+              'extract': {'type': 'regex', 'expr': r'(https://[a-z0-9.\-]*matecdn\.com/videos/[a-z0-9]+/master\.m3u8)'},
+            },
+          },
+        ],
+      });
+      expect(resolver.supports('tx'), isTrue);
+      resolver.recordSuccess('tx');
+      resolver.recordSuccess('hv');
+      expect(resolver.supports('hv'), isTrue);
+      expect(resolver.supports('hg'), isFalse);
+      final tx = await resolver.tryResolvePlay('tx', '36378',
+          httpGet: (uri, headers, timeout) async {
+        expect(uri.toString(), 'https://t.5gcdn.xyz/videos/36378/index.m3u8');
+        expect(headers['Referer'], 'https://tangxin01.xyz/');
+        return '#EXTM3U\nseg0.ts\n';
+      });
+      expect(tx?.url, 'https://t.5gcdn.xyz/videos/36378/index.m3u8');
+      final hv = await resolver.tryResolvePlay('hv', 'v6864',
+          httpGet: (uri, headers, timeout) async {
+        expect(uri.toString(), 'https://huang.video/videos/6864');
+        return '<script>"https://h.matecdn.com/videos/a7bffd72/master.m3u8"</script>';
+      });
+      expect(hv?.url, 'https://h.matecdn.com/videos/a7bffd72/master.m3u8');
+    });
+
+    test('MediaItem vipVideoHint marks mhxs video posts only', () {
+      MediaItem mk(String desc) => MediaItem(id: 'x', title: 't', cover: '', src: 'mhxs', desc: desc);
+      expect(mk('作者 EvilXart 图包 3P + 23v + 942MB').badges.contains('VIP'), isTrue);
+      expect(mk('作者 A 视频 3.94GB 时长 38分钟53秒').badges.contains('VIP'), isTrue);
+      expect(mk('作者 随便 图包 397P + 1.1GB').badges.contains('VIP'), isFalse);
+      expect(MediaItem(id: 'x', title: 't', cover: '', src: 'cpt', desc: '23v').badges.contains('VIP'), isFalse);
     });
   });
 }

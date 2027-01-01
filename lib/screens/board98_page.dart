@@ -4,13 +4,14 @@ import 'package:flutter/material.dart';
 import '../api/mediahub_api.dart';
 import '../models/models.dart';
 import '../theme/tokens.dart';
+import '../services/ui_layout.dart';
 import '../widgets/media_card.dart';
 import '../widgets/route_image.dart';
 import '../widgets/privacy_eye.dart';
 import 'author_gallery_pages.dart';
 import 'image_viewer_page.dart';
 import 'player_page.dart';
-import 'source_workspace.dart';
+import '../widgets/swipe_follow_pane.dart';
 
 class Board98Page extends StatefulWidget {
   final VoidCallback? onOpenSwitcher;
@@ -37,7 +38,13 @@ class _Board98PageState extends State<Board98Page> {
     _scroll.addListener(() {
       if (!_loading && !_loadingMore && !_end && _scroll.position.pixels > _scroll.position.maxScrollExtent - 400) _load();
     });
+    UiLayout.notifier.addListener(_onLayoutChanged);
+    UiLayout.ensureFresh();
     _boot();
+  }
+
+  void _onLayoutChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _boot() async {
@@ -46,8 +53,11 @@ class _Board98PageState extends State<Board98Page> {
     _load(reset: true);
   }
 
+  int get _boardIndex => _boards.indexWhere((b) => (int.tryParse('${b['fid']}') ?? 0) == _fid);
+
   @override
   void dispose() {
+    UiLayout.notifier.removeListener(_onLayoutChanged);
     _scroll.dispose();
     super.dispose();
   }
@@ -144,13 +154,12 @@ class _Board98PageState extends State<Board98Page> {
               ),
             ),
             Expanded(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onHorizontalDragEnd: (d) {
-                  final v = d.primaryVelocity ?? 0;
-                  final cur = _boards.indexWhere((b) => (int.tryParse('${b['fid']}') ?? 0) == _fid);
-                  final next = sourceTabSwipeTarget(_boards.length, cur, v);
-                  if (next < 0) return;
+              child: SwipeFollowPane(
+                canSwipePrev: _boardIndex > 0,
+                canSwipeNext: _boardIndex >= 0 && _boardIndex < _boards.length - 1,
+                onSwipe: (dir) {
+                  final next = _boardIndex + dir;
+                  if (_boardIndex < 0 || next < 0 || next >= _boards.length) return;
                   final fid = int.tryParse('${_boards[next]['fid']}') ?? 0;
                   if (fid != 0) _load(reset: true, fid: fid);
                 },
@@ -161,68 +170,30 @@ class _Board98PageState extends State<Board98Page> {
                       : RefreshIndicator(
                           color: AppColors.brand,
                           onRefresh: () => _load(reset: true),
-                          child: ListView.separated(
+                          child: GridView.builder(
                             controller: _scroll,
                             physics: const AlwaysScrollableScrollPhysics(),
-                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+                            padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
                             itemCount: _items.length + (_loadingMore ? 1 : 0),
-                            separatorBuilder: (_, __) => const Divider(height: 1, color: AppColors.border),
+                            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: UiLayout.current.postColumns,
+                              mainAxisSpacing: 14,
+                              crossAxisSpacing: 12,
+                              childAspectRatio: UiLayout.current.postColumns == 1 ? .68 : .60,
+                            ),
                             itemBuilder: (_, i) {
                               if (i >= _items.length) {
-                                return const Padding(
-                                  padding: EdgeInsets.symmetric(vertical: 14),
-                                  child: Center(child: CupertinoActivityIndicator(radius: 12)),
-                                );
+                                return const Center(child: CupertinoActivityIndicator(radius: 12));
                               }
                               final it = _items[i];
-                              final meta = <String>[
-                                if (it.author.isNotEmpty) it.author,
-                                if (it.date.isNotEmpty) it.date,
-                                if (it.sub.isNotEmpty && it.sub != it.author) it.sub,
-                              ];
-                              final cover = it.cover.isNotEmpty ? MediaHubApi.imageUrl(MediaHubApi.thumbUrl(it.cover, w: 400)) : '';
-                              return InkWell(
+                              return MediaCard(
+                                key: ValueKey('post-card-${it.id}'),
+                                item: it,
+                                src: '98t',
+                                videoRatio: false,
                                 onTap: () => Navigator.of(context).push(CupertinoPageRoute(
                                   builder: (_) => Thread98Page(tid: it.id, title: it.title),
                                 )),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(vertical: 15),
-                                  child: Row(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              it.title,
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, height: 1.48),
-                                            ),
-                                            if (meta.isNotEmpty) ...[
-                                              const SizedBox(height: 8),
-                                              Text(meta.join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: AppColors.text2)),
-                                            ],
-                                          ],
-                                        ),
-                                      ),
-                                      if (cover.isNotEmpty) ...[
-                                        const SizedBox(width: 14),
-                                        SizedBox(
-                                          width: 90,
-                                          height: 120,
-                                          child: ClipRRect(
-                                            borderRadius: BorderRadius.circular(12),
-                                            child: PrivacyBlur(
-                                              child: RouteImage(src: '98t', url: cover, cacheWidth: 320, fit: BoxFit.cover),
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
                               );
                             },
                           ),

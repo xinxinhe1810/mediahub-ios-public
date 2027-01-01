@@ -5,6 +5,7 @@ import '../api/mediahub_api.dart';
 import '../data/sources.dart';
 import '../models/models.dart';
 import '../theme/tokens.dart';
+import '../services/ui_layout.dart';
 import '../widgets/media_card.dart';
 import '../widgets/privacy_eye.dart';
 import 'detail_page.dart';
@@ -38,11 +39,18 @@ class _KindItemsPageState extends State<KindItemsPage> {
         _load();
       }
     });
+    UiLayout.notifier.addListener(_onLayoutChanged);
+    UiLayout.ensureFresh();
     _load();
+  }
+
+  void _onLayoutChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    UiLayout.notifier.removeListener(_onLayoutChanged);
     _scroll.dispose();
     super.dispose();
   }
@@ -106,11 +114,11 @@ class _KindItemsPageState extends State<KindItemsPage> {
                       controller: _scroll,
                       padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
                       itemCount: _items.length + (_loadingMore ? 1 : 0),
-                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 2,
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: UiLayout.current.videoColumns,
                         mainAxisSpacing: 14,
                         crossAxisSpacing: 12,
-                        childAspectRatio: (16 / 9) / 1.68,
+                        childAspectRatio: UiLayout.current.videoColumns == 1 ? 1.35 : (16 / 9) / 1.68,
                       ),
                       itemBuilder: (_, i) {
                         if (i >= _items.length) return const Center(child: CupertinoActivityIndicator(radius: 12));

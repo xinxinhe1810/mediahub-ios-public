@@ -962,10 +962,6 @@ class _FeedSlide extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       onDoubleTap: onDoubleTap,
-      onHorizontalDragEnd: (d) {
-        // v4.2: 推荐流右滑进入详情；v4.3: 左滑同样进入详情（左右都可，避免误判方向）
-        if (FeedGestures.isDetailSwipe(d.primaryVelocity ?? 0)) onDetail();
-      },
       child: _visual(context, img, c, ready, playing, srcName, privacy),
     );
   }
@@ -1069,56 +1065,67 @@ class _FeedSlide extends StatelessWidget {
             bottom: 118,
             child: Column(
               children: [
-                _sideAction(muted ? Icons.volume_off_rounded : Icons.volume_up_rounded, muted ? '静音' : '有声', Colors.white, onTap: onToggleMute),
+                _sideAction(muted ? Icons.volume_off_rounded : Icons.volume_up_rounded, muted ? '静音' : '有声', Colors.white, onTap: onToggleMute, showLabel: !playing),
                 const SizedBox(height: 16),
-                _sideAction(Icons.favorite_rounded, liked ? '已喜欢' : '喜欢', liked ? AppColors.accent : Colors.white, onTap: onToggleLike),
+                _sideAction(Icons.favorite_rounded, liked ? '已喜欢' : '喜欢', liked ? AppColors.accent : Colors.white, onTap: onToggleLike, showLabel: !playing),
                 const SizedBox(height: 16),
-                _sideAction(Icons.swap_horiz_rounded, '线路', Colors.white, onTap: onSwitchRoute),
+                _sideAction(Icons.swap_horiz_rounded, '线路', Colors.white, onTap: onSwitchRoute, showLabel: !playing),
                 const SizedBox(height: 16),
-                _sideAction(Icons.fullscreen_rounded, '全屏', Colors.white, onTap: onFullscreen, key: const ValueKey('feed-fullscreen-btn')),
+                _sideAction(Icons.fullscreen_rounded, '全屏', Colors.white, onTap: onFullscreen, key: const ValueKey('feed-fullscreen-btn'), showLabel: !playing),
                 const SizedBox(height: 16),
-                _sideAction(Icons.info_outline_rounded, '详情', Colors.white, onTap: onDetail),
+                _sideAction(Icons.info_outline_rounded, '详情', Colors.white, onTap: onDetail, showLabel: !playing),
               ],
             ),
           ),
+          // 底部信息层（v4.9）：来源/序号/标题 + 进度条与时间（与详情页/播放器风格一致）
           Positioned(
-            left: 16,
-            right: 72,
-            bottom: 24 + MediaQuery.of(context).padding.bottom,
+            left: 0,
+            right: 0,
+            bottom: MediaQuery.of(context).padding.bottom,
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    BadgePill(srcName),
-                    const SizedBox(width: 6),
-                    Text('${index + 1} / $total', style: const TextStyle(color: Colors.white60, fontSize: 10)),
-                  ],
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 72, 0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          BadgePill(srcName),
+                          const SizedBox(width: 6),
+                          Text('${index + 1} / $total', style: const TextStyle(color: Colors.white60, fontSize: 10)),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      privacy
+                          ? PrivacyBlur(sigma: 8, child: Text(item.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700, height: 1.35)))
+                          : Text(item.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700, height: 1.35)),
+                      // 播放时不显示操作提示（v4.9）
+                      if (!playing) ...[
+                        const SizedBox(height: 8),
+                        const Text('上滑下一条 · 左右滑切换 · 轻点暂停 · 双击喜欢', style: TextStyle(color: Colors.white38, fontSize: 10)),
+                      ],
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 8),
-                privacy
-                    ? PrivacyBlur(sigma: 8, child: Text(item.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700, height: 1.35)))
-                    : Text(item.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700, height: 1.35)),
-                const SizedBox(height: 8),
-                Text('上滑下一条 · 左右滑进详情 · 轻点暂停 · 双击喜欢', style: const TextStyle(color: Colors.white38, fontSize: 10)),
+                const SizedBox(height: 6),
+                if (!privacy && ready)
+                  FeedBottomControls(
+                    controller: c!,
+                    onFullscreen: onFullscreen,
+                  )
+                else
+                  const SizedBox(height: 14),
               ],
             ),
           ),
-          if (!privacy && ready)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: MediaQuery.of(context).padding.bottom,
-              child: FeedBottomControls(
-                controller: c!,
-                onFullscreen: onFullscreen,
-              ),
-            ),
         ],
     );
   }
 
-  Widget _sideAction(IconData icon, String label, Color color, {VoidCallback? onTap, Key? key}) {
+  Widget _sideAction(IconData icon, String label, Color color, {VoidCallback? onTap, Key? key, bool showLabel = true}) {
     return GestureDetector(
       key: key,
       behavior: HitTestBehavior.opaque,
@@ -1131,8 +1138,10 @@ class _FeedSlide extends StatelessWidget {
             decoration: const BoxDecoration(color: Color(0x55000000), shape: BoxShape.circle),
             child: Icon(icon, color: color, size: 22),
           ),
-          const SizedBox(height: 4),
-          Text(label, style: const TextStyle(color: Colors.white70, fontSize: 9, fontWeight: FontWeight.w500)),
+          if (showLabel) ...[
+            const SizedBox(height: 4),
+            Text(label, style: const TextStyle(color: Colors.white70, fontSize: 9, fontWeight: FontWeight.w500)),
+          ],
         ],
       ),
     );
@@ -1223,17 +1232,26 @@ class _FeedBottomControlsState extends State<FeedBottomControls> {
                 ),
               ),
             Container(
-              height: 28,
-              alignment: Alignment.bottomCenter,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(999),
-                child: LinearProgressIndicator(
-                  value: ratio,
-                  minHeight: 3,
-                  backgroundColor: Colors.white24,
-                  valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFFA0C9FF)),
-                ),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+              alignment: Alignment.center,
+              child: Row(
+                children: [
+                  Text(_fmt(val.position), style: const TextStyle(color: Colors.white70, fontSize: 10)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(999),
+                      child: LinearProgressIndicator(
+                        value: ratio,
+                        minHeight: 3,
+                        backgroundColor: Colors.white24,
+                        valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFFA0C9FF)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(_fmt(val.duration), style: const TextStyle(color: Colors.white70, fontSize: 10)),
+                ],
               ),
             ),
           ],

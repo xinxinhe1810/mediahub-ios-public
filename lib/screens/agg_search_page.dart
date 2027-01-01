@@ -7,6 +7,7 @@ import '../api/mediahub_api.dart';
 import '../data/sources.dart';
 import '../models/models.dart';
 import '../theme/tokens.dart';
+import '../services/ui_layout.dart';
 import '../widgets/media_card.dart';
 import 'detail_page.dart';
 
@@ -33,7 +34,13 @@ class _AggSearchPageState extends State<AggSearchPage> {
   @override
   void initState() {
     super.initState();
+    UiLayout.notifier.addListener(_onLayoutChanged);
+    UiLayout.ensureFresh();
     _loadSources();
+  }
+
+  void _onLayoutChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _loadSources() async {
@@ -116,6 +123,7 @@ class _AggSearchPageState extends State<AggSearchPage> {
 
   @override
   void dispose() {
+    UiLayout.notifier.removeListener(_onLayoutChanged);
     _timer?.cancel();
     if (_qid.isNotEmpty) MediaHubApi.instance.bridgeCancel(_qid);
     _kw.dispose();
@@ -177,7 +185,12 @@ class _AggSearchPageState extends State<AggSearchPage> {
                 : GridView.builder(
                     padding: const EdgeInsets.fromLTRB(14, 6, 14, 28),
                     itemCount: _items.length,
-                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, mainAxisSpacing: 14, crossAxisSpacing: 12, childAspectRatio: (16 / 9) / 1.68),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: UiLayout.current.videoColumns,
+                      mainAxisSpacing: 14,
+                      crossAxisSpacing: 12,
+                      childAspectRatio: UiLayout.current.videoColumns == 1 ? 1.35 : (16 / 9) / 1.68,
+                    ),
                     itemBuilder: (_, i) {
                       final it = _items[i];
                       final src = findSource(it.src);

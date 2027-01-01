@@ -11,6 +11,7 @@ import '../services/playback_resume.dart';
 import '../api/mediahub_api.dart';
 import '../services/client_resolver.dart';
 import '../models/models.dart';
+import '../services/last_route.dart';
 import '../services/playback_settings.dart';
 import '../services/route_prefs.dart';
 import '../theme/tokens.dart';
@@ -32,6 +33,8 @@ class PlayerPage extends StatefulWidget {
   final String epid;
   /// 详情页当前选中的线路 id（与 epid 区分：epid 兼容旧调用方，lineId 用于逐集推导播放标识）。
   final String lineId;
+  /// 线路名称/标识（用于同源记住上次成功线路，与线路列表按 code/name/id 匹配）。
+  final String lineKey;
   /// 详情页/图集封面：首次解析/缓冲与切集加载态做封面兜底（模糊+遮罩+小转圈）。
   final String cover;
   final Map<String, String> headers;
@@ -56,6 +59,7 @@ class PlayerPage extends StatefulWidget {
     this.id = '',
     this.epid = '',
     this.lineId = '',
+    this.lineKey = '',
     this.cover = '',
     this.headers = const {},
     this.route = 'proxy',
@@ -91,6 +95,10 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _playing = false;
   bool _locked = false;
   Timer? _hideTimer;
+  // v4.9: 起播后等播放位置前进（首帧已渲染）立即收起播放按钮/遮罩；暂停才显示
+  bool _awaitingStartHide = false;
+  bool _wasPlaying = false;
+  Duration _lastPos = Duration.zero;
   List<SubtitleCue> _cues = const [];
   String? _cueText;
   bool _subtitlesOn = true;
@@ -191,13 +199,22 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   /// 按手动线路偏好调用 playInfo（direct=直连CDN / client=客户端直连 / proxy=NAS 代理）。
-  Future<PlayInfo> _playInfoFor({required int ep, String? epid, required String? manual}) =>
+  /// [preferRoute]：同源上次成功线路，直接复用不重测速；失败由 playInfo 内部回退排序逻辑。
+  Future<PlayInfo> _playInfoFor({required int ep, String? epid, required String? manual, String? preferRoute}) =>
       MediaHubApi.instance.playInfo(widget.src, widget.id,
           ep: ep,
           epid: epid,
           forceProxy: manual == 'proxy',
           forceDirect: manual == 'direct',
-          forceClient: manual == 'client');
+          forceClient: manual == 'client',
+          preferRoute: manual == null ? preferRoute : null);
+
+  /// 播放成功写回该源上次成功线路（local 不记录，不影响本地直链）。
+  Future<void> _rememberRoute(PlayInfo info) async {
+    if (info.route == 'local') return;
+    final line = widget.lineKey.isNotEmpty ? widget.lineKey : widget.lineId;
+    await LastRouteStore.save(widget.src, route: info.route, line: line);
+  }
 
   MhVideoController _makeController(String url, Map<String, String> headers) {
     final f = PlayerPage.debugControllerFactory;
@@ -254,8 +271,10 @@ class _PlayerPageState extends State<PlayerPage> {
     MhVideoController? nextCtrl;
     try {
       final manual = _manualPref ?? await RoutePrefs.manualVideo(widget.src);
+      final last = manual == null ? await LastRouteStore.get(widget.src) : null;
       // 走 playInfo 预热缓存（_prefetchNext 已提前解析并 HEAD 预热）；命中时不回源
-      final info = await _playInfoFor(ep: targetEp, epid: _epidOrNull(ep, targetEp), manual: manual);
+      final info = await _playInfoFor(ep: targetEp, epid: _epidOrNull(ep, targetEp), manual: manual, preferRoute: last?.route);
+      unawaited(_rememberRoute(info));
       final savedSec = await PlaybackResume.load(widget.src, widget.id, ep: targetEp);
       nextCtrl = _makeController(info.url, info.headers);
       await _initController(nextCtrl);
@@ -293,6 +312,9 @@ class _PlayerPageState extends State<PlayerPage> {
         _switchingRoute = false;
         _epSwitching = false;
       });
+      _awaitingStartHide = true;
+      _lastPos = Duration.zero;
+      _recordHistory(ep: targetEp);
       _prefetchNext(targetEp);
     } catch (_) {
       try { await nextCtrl?.dispose(); } catch (_) {}
@@ -355,7 +377,9 @@ class _PlayerPageState extends State<PlayerPage> {
       _playing = shared.value.isPlaying;
       _controller.addListener(_onTick);
       _controller.play();
-      _scheduleHide();
+      _recordHistory();
+      _awaitingStartHide = true;
+      _lastPos = _controller.value.position;
     } else if (_url.isEmpty && widget.src.isNotEmpty && widget.id.isNotEmpty) {
       // v4.4: 详情页点播放立即进入播放器，playInfo/线路解析放到页内 loading 态完成
       _controller = MhVideoController.networkUrl(Uri.parse('https://pending.invalid/placeholder.m3u8'), decodePref: _decodePref);
@@ -388,6 +412,7 @@ class _PlayerPageState extends State<PlayerPage> {
     await c.setMuted(_muted);
     if (_speed != 1.0) await c.setPlaybackSpeed(_speed);
     await c.play();
+    _recordHistory();
     if (!mounted) return;
     setState(() {
       _ready = true;
@@ -396,8 +421,23 @@ class _PlayerPageState extends State<PlayerPage> {
       _completed = false;
       _advanced = false;
     });
-    _scheduleHide();
+    _awaitingStartHide = true;
+    _lastPos = c.value.position;
     _prefetchNext(_curEp);
+  }
+
+  /// 观看记录上报（fire-and-forget，失败静默不阻塞播放）。
+  void _recordHistory({int? ep}) {
+    if (widget.src.isEmpty || widget.id.isEmpty) return;
+    final usedEp = ep ?? _curEp;
+    MediaHubApi.instance.historyAdd(
+      src: widget.src,
+      id: widget.id,
+      title: widget.title,
+      cover: _coverForEpisode(_episodeAt(usedEp)),
+      ep: usedEp,
+      kind: 'video',
+    );
   }
 
   /// 预热下一集：只取 playInfo（命中客户端 LRU，后续切集不再等解析），并 HEAD 预热首片；失败静默忽略。
@@ -412,12 +452,14 @@ class _PlayerPageState extends State<PlayerPage> {
     final manual = _manualPref;
     unawaited(() async {
       try {
+        final last = manual == null ? await LastRouteStore.get(widget.src) : null;
         final info = await MediaHubApi.instance.playInfo(widget.src, widget.id,
             ep: nextEp,
             epid: _epidOrNull(widget.episodes[idx + 1], nextEp),
             forceProxy: manual == 'proxy',
             forceDirect: manual == 'direct',
-            forceClient: manual == 'client');
+            forceClient: manual == 'client',
+            preferRoute: manual == null ? last?.route : null);
         if (!mounted) return;
         if (PlayerPage.debugControllerFactory == null && LocalHlsProxy.isHeadProbeCandidate(info.url)) {
           await LocalHlsProxy.instance.headProbe(info.url, info.headers);
@@ -456,16 +498,19 @@ class _PlayerPageState extends State<PlayerPage> {
     try {
       final manual = RoutePrefs.videoSync(widget.src) ?? await RoutePrefs.manualVideo(widget.src);
       _manualPref = manual;
+      final last = manual == null ? await LastRouteStore.get(widget.src) : null;
       final info = await MediaHubApi.instance.playInfo(widget.src, widget.id,
           ep: _curEp,
           epid: _epidOrNull(_episodeAt(_curEp), _curEp),
           forceProxy: manual == 'proxy',
           forceDirect: manual == 'direct',
-          forceClient: manual == 'client');
+          forceClient: manual == 'client',
+          preferRoute: manual == null ? last?.route : null);
       if (!mounted) return;
       _url = info.url;
       _headers = info.headers;
       _route = info.route;
+      unawaited(_rememberRoute(info));
       MediaHubApi.instance.reportRoute(widget.src, 'video', info.route,
           DateTime.now().difference(t0).inMilliseconds, true,
           extra: {'page': retry ? 'player_resolve_retry' : 'player_detail_open'});
@@ -519,8 +564,8 @@ class _PlayerPageState extends State<PlayerPage> {
         MediaHubApi.instance.reportRoute(widget.src, 'video', _route,
             DateTime.now().difference(t0).inMilliseconds, false, extra: {'page': 'player'});
       }
-      // 直连播不动时自动回落到 NAS 代理；代理本身失败再报错
-      if (_route != 'proxy' && widget.src.isNotEmpty && widget.id.isNotEmpty) {
+      // 直连播不动时自动回落到 NAS 代理；代理本身失败再报错。本地直链不注入代理。
+      if (_route != 'proxy' && _route != 'local' && widget.src.isNotEmpty && widget.id.isNotEmpty) {
         if (!mounted) return;
         final fallback = MediaHubApi.playUrl(widget.src, widget.id, ep: _curEp);
         _route = 'proxy';
@@ -576,6 +621,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
   /// 错误态换线：切到另一条播放线路（直连↔代理）再重试。
   Future<void> _retrySwitchRoute() async {
+    if (_route == 'local') return; // 本地直链不切换代理/直连
     if (widget.src.isNotEmpty && widget.id.isNotEmpty) {
       final target = _route == 'proxy' ? 'direct' : 'proxy';
       await RoutePrefs.setManualVideo(widget.src, target);
@@ -590,6 +636,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _url = info.url;
       _headers = info.headers;
       _route = info.route;
+      unawaited(_rememberRoute(info));
     }
     await _retry();
   }
@@ -632,8 +679,28 @@ class _PlayerPageState extends State<PlayerPage> {
         PlaybackResume.save(widget.src, widget.id, pos, ep: _curEp);
       }
     }
+    // v4.9: 起播后播放位置前进（首帧已渲染）立刻收起播放按钮/遮罩，不等定时器；暂停才显示
+    var chromeChanged = false;
+    if (p) {
+      if (_awaitingStartHide && pos > _lastPos) {
+        _awaitingStartHide = false;
+        _hideTimer?.cancel();
+        if (_showOverlay && !_menuOpen && !_epDrawerOpen && !_locked) {
+          _showOverlay = false;
+          chromeChanged = true;
+        }
+      }
+    } else {
+      _awaitingStartHide = false;
+      if (_wasPlaying && !_showOverlay && !_locked) {
+        _showOverlay = true;
+        chromeChanged = true;
+      }
+    }
+    _lastPos = pos;
+    _wasPlaying = p;
     final nextCue = _subtitlesOn ? subtitleTextAt(_cues, t) : null;
-    if (p != _playing || nextCue != _cueText) {
+    if (p != _playing || nextCue != _cueText || chromeChanged) {
       setState(() {
         _playing = p;
         _cueText = nextCue;
@@ -713,7 +780,12 @@ class _PlayerPageState extends State<PlayerPage> {
           _error = false;
           _completed = false;
           _advanced = false;
+          if (!wasPlaying) _showOverlay = true;
         });
+      }
+      if (wasPlaying) {
+        _awaitingStartHide = true;
+        _lastPos = Duration.zero;
       }
       if (next.degraded) _degradeToast(next);
       _toast('已切换${PlaybackSettings.decodeLabel(pref)}（${next.kernel == 'av' ? 'AVPlayer' : 'libmpv'}）');
@@ -964,6 +1036,34 @@ class _PlayerPageState extends State<PlayerPage> {
   Future<void> _openRouteSheet() async {
     if (_switchingRoute || widget.src.isEmpty || widget.id.isEmpty) return;
     final current = _manualPref; // null = 自动
+    // v5.0: 本地直链（route=local）只展示「本地」，不可手动切换。
+    if (_route == 'local') {
+      await showModalBottomSheet<String>(
+        context: context,
+        backgroundColor: const Color(0xFF101218),
+        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+        builder: (ctx) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+                child: Row(
+                  children: [
+                    const Text('播放线路', style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700)),
+                    const Spacer(),
+                    Text('当前：$_routeText', style: const TextStyle(color: Colors.white54, fontSize: 11)),
+                  ],
+                ),
+              ),
+              _routeOptionRow(ctx, value: 'local', label: '本地', desc: '已命中本地文件，直链播放，不可手动切换', selected: true, enabled: false),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      );
+      return;
+    }
     final picked = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: const Color(0xFF101218),
@@ -996,10 +1096,10 @@ class _PlayerPageState extends State<PlayerPage> {
     await _selectRoute(picked == 'auto' ? null : picked);
   }
 
-  Widget _routeOptionRow(BuildContext ctx, {required String value, required String label, required String desc, required bool selected}) {
+  Widget _routeOptionRow(BuildContext ctx, {required String value, required String label, required String desc, required bool selected, bool enabled = true}) {
     return InkWell(
       key: ValueKey('route-opt-$value'),
-      onTap: () => Navigator.pop(ctx, value),
+      onTap: enabled ? () => Navigator.pop(ctx, value) : null,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
         child: Row(
@@ -1024,6 +1124,7 @@ class _PlayerPageState extends State<PlayerPage> {
   /// 手动切换线路：写偏好 → 重新解析 → 新控制器就绪后替换；失败回退旧线路并恢复偏好。
   Future<void> _selectRoute(String? target) async {
     if (_switchingRoute || widget.src.isEmpty || widget.id.isEmpty) return;
+    if (_route == 'local') return; // 本地直链不可手动改线路
     final prevPref = _manualPref;
     final prevRoute = _route;
     if (target == prevPref) return;
@@ -1061,6 +1162,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _controller = next;
       _ownsController = true;
       _controller.addListener(_onTick);
+      unawaited(_rememberRoute(info));
       setState(() {
         _url = info.url;
         _headers = info.headers;
@@ -1069,9 +1171,13 @@ class _PlayerPageState extends State<PlayerPage> {
         _error = false;
         _resolveError = false;
         _switchingRoute = false;
+        if (!wasPlaying) _showOverlay = true;
       });
+      if (wasPlaying) {
+        _awaitingStartHide = true;
+        _lastPos = Duration.zero;
+      }
       _toast('已切换到$_routeText线路');
-      _scheduleHide();
     } catch (_) {
       try { await next?.dispose(); } catch (_) {}
       await RoutePrefs.setManualVideo(widget.src, prevPref);
@@ -1266,6 +1372,7 @@ class _PlayerPageState extends State<PlayerPage> {
             // 中部：快退 10s · 播放/暂停 · 快进 10s
             Center(
               child: AnimatedOpacity(
+                key: const ValueKey('player-center-transport'),
                 duration: const Duration(milliseconds: 180),
                 opacity: showChrome && _ready ? 1 : 0,
                 child: IgnorePointer(
@@ -1986,10 +2093,16 @@ class _PlayerPageState extends State<PlayerPage> {
       onTap: () async {
         if (_playing) {
           await _controller.pause();
+          _awaitingStartHide = false;
+          _hideTimer?.cancel();
+          // v4.9: 暂停才显示播放按钮/遮罩
+          if (mounted) setState(() => _showOverlay = true);
         } else {
+          _awaitingStartHide = true;
+          _lastPos = _controller.value.position;
           await _controller.play();
+          _hideTimer?.cancel();
         }
-        _scheduleHide();
       },
       customBorder: const CircleBorder(),
       child: Container(

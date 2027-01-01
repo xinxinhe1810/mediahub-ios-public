@@ -12,6 +12,7 @@ import '../api/mediahub_api.dart';
 import '../data/sources.dart';
 import '../models/models.dart';
 import '../services/image_decode.dart';
+import '../services/last_route.dart';
 import '../services/playback_settings.dart';
 import '../theme/tokens.dart';
 import '../widgets/confirm_unlike.dart';
@@ -123,12 +124,32 @@ class _DetailPageState extends State<DetailPage> {
     try {
       final d = await MediaHubApi.instance.detail(widget.source.key, widget.item.id);
       if (!mounted) return;
+      // v5.0: 同源上次成功线路：b 的线路列表有同名 line（code/name/id）时直接选中该线路。
+      if (d.lines.length > 1) {
+        try {
+          final last = await LastRouteStore.get(widget.source.key);
+          if (last != null && last.line.isNotEmpty) {
+            final idx = LastRouteStore.matchLineIndex(d.lines, last.line);
+            if (idx != null) _lineIdx = idx;
+          }
+        } catch (_) {}
+      }
+      if (!mounted) return;
       setState(() {
         _detail = d;
         _loading = false;
         _error = d.title.isEmpty && d.imgs.isEmpty && d.eps.isEmpty;
       });
       if (_error) return;
+      // 观看记录：详情打开成功即上报（fire-and-forget，失败静默）
+      unawaited(MediaHubApi.instance.historyAdd(
+        src: widget.source.key,
+        id: _vid,
+        title: d.title.isNotEmpty ? d.title : widget.item.title,
+        cover: d.cover.isNotEmpty ? d.cover : widget.item.cover,
+        ep: _curEp,
+        kind: d.imgs.isNotEmpty && !d.playable ? 'image' : 'video',
+      ));
       // v4.6: 可播放内容进页即解析 playInfo + 预热首片/首两片，并展示临时 tag；
       // 图集/图文/帖子不发无效播放请求、不显示 tag；下架/不可达/付费锁定态同样不预热
       if (d.playable && !d.blocked) {
@@ -203,7 +224,8 @@ class _DetailPageState extends State<DetailPage> {
       return;
     }
     final targetEp = ep > 0 ? ep : 1;
-    final lineId = d.lines.isNotEmpty ? (d.lines[_lineIdx.clamp(0, d.lines.length - 1)]['id'] ?? '') : '';
+    final line = d.lines.isNotEmpty ? d.lines[_lineIdx.clamp(0, d.lines.length - 1)] : const <String, String>{};
+    final lineId = line['id'] ?? '';
     // 点播放：隐藏临时 tag，播放器直接复用已缓存的 playInfo / 已预热的首片缓存
     _preloadReadyTimer?.cancel();
     _preloadFadeTimer?.cancel();
@@ -221,6 +243,7 @@ class _DetailPageState extends State<DetailPage> {
       id: _vid,
       epid: lineId,
       lineId: lineId,
+      lineKey: LastRouteStore.lineKey(line),
       cover: d.cover.isNotEmpty ? d.cover : widget.item.cover,
       route: RoutePrefs.videoSync(widget.source.key) ?? 'proxy',
       initialEp: targetEp,
@@ -251,10 +274,11 @@ class _DetailPageState extends State<DetailPage> {
     _preloadFadeTimer?.cancel();
     if (mounted) setState(() => _preloadState = _PreloadTagState.loading);
     try {
-      final lineId = d.lines.isNotEmpty
-          ? (d.lines[_lineIdx.clamp(0, d.lines.length - 1)]['id'] ?? '')
-          : '';
+      final line = d.lines.isNotEmpty ? d.lines[_lineIdx.clamp(0, d.lines.length - 1)] : const <String, String>{};
+      final lineId = line['id'] ?? '';
+      final lineName = LastRouteStore.lineKey(line);
       final manual = RoutePrefs.videoSync(widget.source.key) ?? await RoutePrefs.manualVideo(widget.source.key);
+      final last = manual == null ? await LastRouteStore.get(widget.source.key) : null;
       if (!mounted || gen != _preloadGen) return;
       final info = await MediaHubApi.instance.playInfo(
         widget.source.key,
@@ -264,8 +288,11 @@ class _DetailPageState extends State<DetailPage> {
         forceProxy: manual == 'proxy',
         forceDirect: manual == 'direct',
         forceClient: manual == 'client',
+        preferRoute: manual == null ? last?.route : null,
       );
       if (!mounted || gen != _preloadGen) return;
+      // 记住成功线路（含回退后的新赢家）；local 不记录
+      unawaited(LastRouteStore.save(widget.source.key, route: info.route, line: lineName));
       final hook = DetailPage.debugWarmHook;
       if (hook != null) {
         await hook(info);
@@ -467,6 +494,8 @@ class _DetailPageState extends State<DetailPage> {
     final d = _detail;
     final cover = MediaHubApi.imageUrl((d?.cover.isNotEmpty == true ? d!.cover : widget.item.cover));
     final siteLink = d == null ? '' : (d.sourceUrl.isNotEmpty ? d.sourceUrl : MediaHubApi.siteUrl(widget.source.key, _vid));
+    // 纯图集（无视频、未锁定/未下架）：显示「图集 N 张」，不显示播放按钮
+    final pureGallery = d != null && d.imgs.isNotEmpty && d.eps.isEmpty && !d.playable && !d.blocked;
     return Scaffold(
       backgroundColor: AppColors.bg,
       body: Stack(
@@ -542,7 +571,7 @@ class _DetailPageState extends State<DetailPage> {
                                     Center(
                                       child: InkWell(
                                         key: const ValueKey('detail-play-overlay'),
-                                        onTap: () => _play(ep: _curEp),
+                                        onTap: pureGallery ? null : () => _play(ep: _curEp),
                                         child: Container(
                                           width: 54,
                                           height: 54,
@@ -551,7 +580,9 @@ class _DetailPageState extends State<DetailPage> {
                                             shape: BoxShape.circle,
                                           ),
                                           child: Icon(
-                                            d.blocked ? Icons.lock_outline_rounded : Icons.play_arrow_rounded,
+                                            pureGallery
+                                                ? Icons.photo_library_outlined
+                                                : (d.blocked ? Icons.lock_outline_rounded : Icons.play_arrow_rounded),
                                             size: 32,
                                             color: d.blocked ? AppColors.text3 : AppColors.brand,
                                           ),
@@ -561,7 +592,9 @@ class _DetailPageState extends State<DetailPage> {
                                     Positioned(
                                       left: 10,
                                       bottom: 10,
-                                      child: BadgePill(d.blocked ? (d.paidVideo ? d.lockedLabel : '不可播放') : '可播放'),
+                                      child: BadgePill(d.blocked
+                                          ? (d.paidVideo ? d.lockedLabel : '不可播放')
+                                          : (pureGallery ? '图集 ${d.imgs.length} 张' : '可播放')),
                                     ),
                                     if (!d.blocked && _preloadState != _PreloadTagState.hidden)
                                       Positioned(
@@ -685,7 +718,8 @@ class _DetailPageState extends State<DetailPage> {
                               ),
                             ],
                             const SizedBox(height: 12),
-                            Row(
+                            if (!pureGallery)
+                              Row(
                               children: [
                                 Expanded(
                                   child: FilledButton.icon(

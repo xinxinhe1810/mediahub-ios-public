@@ -680,7 +680,9 @@ extension MediaHubPlayInfoApi on MediaHubApi {
   /// 2. 非代理且非本地源优先尝试客户端声明式直连解析（减轻 NAS 负载），失败无感回退 NAS；
   /// 3. 缓存有效期跟随服务端 expires_at（留 15s 余量）或规则 ttlSec；
   /// 4. v4.8: 内存未命中时读磁盘缓存，命中立即返回并后台静默刷新。
-  Future<PlayInfo> playInfo(String src, String id, {int ep = 1, String? epid, bool forceProxy = false, bool forceDirect = false, bool forceClient = false}) async {
+  /// [preferRoute]：同源上次成功线路（client/direct/proxy），软优先：先按它解析，
+  /// 失败（超时/异常/无可播）自动回退原测速排序逻辑；不写入缓存 key（结果可复用）。
+  Future<PlayInfo> playInfo(String src, String id, {int ep = 1, String? epid, bool forceProxy = false, bool forceDirect = false, bool forceClient = false, String? preferRoute}) async {
     final key = '$src|$id|$ep|${epid ?? ''}|${forceProxy ? 1 : 0}|${forceDirect ? 1 : 0}|${forceClient ? 1 : 0}';
     final now = DateTime.now().millisecondsSinceEpoch;
     final hit = _cache[key];
@@ -710,7 +712,7 @@ extension MediaHubPlayInfoApi on MediaHubApi {
       // 命中磁盘：先秒开，再后台刷新（不阻塞 UI，失败静默保留旧值）
       unawaited(() async {
         try {
-          await _resolvePlayInfo(key, src, id, ep: ep, epid: epid, forceProxy: forceProxy, forceDirect: forceDirect, forceClient: forceClient);
+          await _resolvePlayInfo(key, src, id, ep: ep, epid: epid, forceProxy: forceProxy, forceDirect: forceDirect, forceClient: forceClient, preferRoute: preferRoute);
         } catch (_) {}
       }());
       return diskInfo;
@@ -718,7 +720,7 @@ extension MediaHubPlayInfoApi on MediaHubApi {
     final pending = _inFlight[key];
     if (pending != null) return pending;
 
-    final fut = _resolvePlayInfo(key, src, id, ep: ep, epid: epid, forceProxy: forceProxy, forceDirect: forceDirect, forceClient: forceClient);
+    final fut = _resolvePlayInfo(key, src, id, ep: ep, epid: epid, forceProxy: forceProxy, forceDirect: forceDirect, forceClient: forceClient, preferRoute: preferRoute);
     _inFlight[key] = fut;
     fut.whenComplete(() {
       if (identical(_inFlight[key], fut)) _inFlight.remove(key);
@@ -735,8 +737,15 @@ extension MediaHubPlayInfoApi on MediaHubApi {
     required bool forceProxy,
     required bool forceDirect,
     bool forceClient = false,
+    String? preferRoute,
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
+    final prefer = (preferRoute ?? '').trim();
+    // 0. 同源上次成功线路：直接走该线路解析，不跑 RouteRanker 测速；失败静默回退下方排序逻辑。
+    if (prefer.isNotEmpty && !forceProxy && !forceDirect && !forceClient && src != 'av' && src != 'local' && prefer != 'local') {
+      final hit = await _tryPreferredRoute(key, src, id, ep: ep, epid: epid, prefer: prefer, now: now);
+      if (hit != null) return hit;
+    }
     final ranked = RouteRanker.instance.rank(
       src: src,
       baseUrl: MediaHubApi.baseUrl,
@@ -747,7 +756,9 @@ extension MediaHubPlayInfoApi on MediaHubApi {
     if (forceClient && !ClientResolver.instance.supports(src)) {
       throw StateError('该源不支持客户端直连解析');
     }
-    final tryClient = forceClient || (!forceProxy && ranked.contains(MediaLoadPath.client) && ranked.indexOf(MediaLoadPath.client) <= ranked.indexOf(MediaLoadPath.direct));
+    final tryClient = prefer == 'local'
+        ? false
+        : (forceClient || (!forceProxy && ranked.contains(MediaLoadPath.client) && ranked.indexOf(MediaLoadPath.client) <= ranked.indexOf(MediaLoadPath.direct)));
     if (tryClient) {
       await ClientResolver.instance.ensureLoaded(() async {
         final r = await MediaHubApi.instance._getJson('/v4/client-rules', timeout: const Duration(seconds: 6));
@@ -789,7 +800,9 @@ extension MediaHubPlayInfoApi on MediaHubApi {
         }
         final expAt = int.tryParse('${d['expires_at'] ?? d['expiresAt'] ?? ''}');
         final dynamicTtl = (expAt != null && expAt > now + 15000) ? (expAt - now - 15000) : _ttlMs;
-        final info = PlayInfo(u, hd, '${d['route'] ?? 'proxy'}');
+        final route = '${d['route'] ?? 'proxy'}';
+        if (route == 'local') hd.clear(); // 本地文件直链：不带源站/代理头
+        final info = PlayInfo(u, hd, route);
         _put(key, info, now, ttlMs: dynamicTtl);
         return info;
       }
@@ -798,6 +811,65 @@ extension MediaHubPlayInfoApi on MediaHubApi {
     // 失败结果只缓存 30s，避免长时间锁死
     _put(key, fb, now, ttlMs: 30 * 1000);
     return fb;
+  }
+
+  /// 尝试按上次成功线路解析；超时/异常/无可播返回 null（调用方回退原测速排序逻辑）。
+  Future<PlayInfo?> _tryPreferredRoute(
+    String key,
+    String src,
+    String id, {
+    required int ep,
+    String? epid,
+    required String prefer,
+    required int now,
+  }) async {
+    try {
+      if (prefer == 'client') {
+        if (!ClientResolver.instance.supports(src)) return null;
+        await ClientResolver.instance.ensureLoaded(() async {
+          final r = await MediaHubApi.instance._getJson('/v4/client-rules', timeout: const Duration(seconds: 6));
+          return r is Map ? r.cast<String, dynamic>() : null;
+        });
+        final t0 = DateTime.now().millisecondsSinceEpoch;
+        final direct = await ClientResolver.instance.tryResolvePlay(src, id, ep: ep).timeout(const Duration(seconds: 8));
+        final cost = DateTime.now().millisecondsSinceEpoch - t0;
+        if (direct == null) {
+          RouteRanker.instance.noteOutcome(src, MediaLoadPath.client, ok: false, ms: cost);
+          return null;
+        }
+        RouteRanker.instance.noteOutcome(src, MediaLoadPath.client, ok: true, ms: cost);
+        final info = PlayInfo(direct.url, direct.headers, 'client');
+        _put(key, info, now, ttlMs: direct.ttlMs);
+        return info;
+      }
+      if (prefer != 'direct' && prefer != 'proxy') return null;
+      final q = <String, String>{
+        'src': src,
+        'id': id,
+        'ep': '$ep',
+        'fmt': 'json',
+        if (epid != null && epid.isNotEmpty) 'epid': epid,
+        if (prefer == 'direct') 'force_direct': '1',
+      };
+      final p = q.entries.map((e) => '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}').join('&');
+      final d = await MediaHubApi.instance._getJson('/api/s/m3u8?$p', timeout: const Duration(seconds: 10));
+      if (d is! Map || d['url'] is! String || '${d['url']}'.isEmpty) return null;
+      var u = '${d['url']}';
+      if (u.startsWith('/')) u = '${MediaHubApi.baseUrl.replaceAll(RegExp(r'/+$'), '')}$u';
+      final hd = <String, String>{};
+      if (d['headers'] is Map) {
+        (d['headers'] as Map).forEach((k, v) => hd['$k'] = '$v');
+      }
+      final expAt = int.tryParse('${d['expires_at'] ?? d['expiresAt'] ?? ''}');
+      final dynamicTtl = (expAt != null && expAt > now + 15000) ? (expAt - now - 15000) : _ttlMs;
+      final route = '${d['route'] ?? prefer}';
+      if (route == 'local') hd.clear();
+      final info = PlayInfo(u, hd, route);
+      _put(key, info, now, ttlMs: dynamicTtl);
+      return info;
+    } catch (_) {
+      return null;
+    }
   }
 
   void _put(String key, PlayInfo info, int now, {int? ttlMs}) {
@@ -839,6 +911,12 @@ extension MediaHubManageApi on MediaHubApi {
         .timeout(const Duration(seconds: 20));
     if (r.statusCode < 200 || r.statusCode >= 300) throw Exception('HTTP ${r.statusCode}');
     return jsonDecode(utf8.decode(r.bodyBytes));
+  }
+
+  /// GET /api/ui/layout：列数/卡片字段开关（服务端下发）。失败由调用方静默。
+  Future<Map<String, dynamic>> uiLayoutJson() async {
+    final d = await MediaHubApi.instance._getJson('/api/ui/layout', timeout: const Duration(seconds: 8));
+    return d is Map ? d.cast<String, dynamic>() : <String, dynamic>{};
   }
 
   Future<Map<String, dynamic>> srcAll() async {
@@ -1127,6 +1205,73 @@ extension MediaHubActionsApi on MediaHubApi {
       final raw = d is Map && d['items'] is List ? d['items'] as List : (d is List ? d : const []);
       return raw.whereType<Map>().map((e) => e.cast<String, dynamic>()).toList();
     } catch (_) { return const []; }
+  }
+}
+
+/// 观看记录接口：GET /api/history、POST /api/history、DELETE /api/history。
+extension MediaHubHistoryApi on MediaHubApi {
+  Future<Map<String, dynamic>> historyPage({int limit = 200, int offset = 0}) async {
+    final d = await MediaHubApi.instance._getJson(
+      '/api/history?limit=$limit&offset=$offset',
+      timeout: const Duration(seconds: 15),
+    );
+    if (d is Map) return d.cast<String, dynamic>();
+    if (d is List) return {'items': d, 'total': d.length};
+    return {'items': const [], 'total': 0};
+  }
+
+  /// 记录观看：fire-and-forget，任何错误都静默忽略，不影响页面/播放。
+  Future<void> historyAdd({
+    required String src,
+    required String id,
+    required String title,
+    String cover = '',
+    int ep = 0,
+    num progress = 0,
+    num duration = 0,
+    String kind = 'video',
+  }) async {
+    if (src.isEmpty || id.isEmpty) return;
+    try {
+      final base = MediaHubApi.baseUrl.replaceAll(RegExp(r'/+$'), '');
+      await http
+          .post(
+            Uri.parse('$base/api/history'),
+            headers: {...MediaHubApi.extraHeaders, 'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'src': src,
+              'id': id,
+              'title': title,
+              'cover': cover,
+              'ep': ep,
+              'progress': progress,
+              'duration': duration,
+              'kind': kind,
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+    } catch (_) {}
+  }
+
+  /// 清空全部观看记录。
+  Future<void> historyClear() async {
+    final base = MediaHubApi.baseUrl.replaceAll(RegExp(r'/+$'), '');
+    final r = await http
+        .delete(Uri.parse('$base/api/history?all=1'), headers: MediaHubApi.extraHeaders)
+        .timeout(const Duration(seconds: 10));
+    if (r.statusCode < 200 || r.statusCode >= 300) throw Exception('HTTP ${r.statusCode}');
+  }
+
+  /// 删除单条观看记录。
+  Future<void> historyDelete(String src, String id) async {
+    final base = MediaHubApi.baseUrl.replaceAll(RegExp(r'/+$'), '');
+    final r = await http
+        .delete(
+          Uri.parse('$base/api/history?src=${Uri.encodeQueryComponent(src)}&id=${Uri.encodeQueryComponent(id)}'),
+          headers: MediaHubApi.extraHeaders,
+        )
+        .timeout(const Duration(seconds: 10));
+    if (r.statusCode < 200 || r.statusCode >= 300) throw Exception('HTTP ${r.statusCode}');
   }
 }
 

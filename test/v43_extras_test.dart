@@ -259,7 +259,7 @@ void main() {
   });
 
   group('v4.3 顶部一级分类 tab 横滑（D）', () {
-    testWidgets('底栏内容区横滑不再切底栏 tab（避免抢列表/推荐流手势）', (tester) async {
+    testWidgets('v4.9 底栏内容区横滑跟手切换底栏 tab，我的页不参与', (tester) async {
       tester.view.physicalSize = const Size(375, 812);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -270,11 +270,17 @@ void main() {
       int idx() => tester.widget<BottomNavigationBar>(find.byType(BottomNavigationBar)).currentIndex;
       expect(idx(), 0);
 
+      // 推荐页左滑 → 视频 tab（跟手横滑）
       await tester.flingFrom(const Offset(300, 300), const Offset(-220, 0), 900);
       await tester.pump(const Duration(milliseconds: 250));
-      expect(idx(), 0);
+      expect(idx(), 1);
 
       await tester.tap(find.text('我的'));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(idx(), 4);
+
+      // 我的页不参与横滑
+      await tester.flingFrom(const Offset(300, 300), const Offset(-220, 0), 900);
       await tester.pump(const Duration(milliseconds: 250));
       expect(idx(), 4);
 

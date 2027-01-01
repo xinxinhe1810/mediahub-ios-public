@@ -5,8 +5,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../api/mediahub_api.dart';
 import '../data/sources.dart';
 import '../models/models.dart';
+import '../services/client_resolver.dart';
 import '../theme/tokens.dart';
 import '../widgets/glass_surface.dart';
+import '../widgets/swipe_follow_pane.dart';
 import 'agg_list_page.dart';
 import 'author_gallery_pages.dart';
 import 'global_feed_page.dart';
@@ -121,18 +123,31 @@ class _HomeShellState extends State<HomeShell> {
     setState(() => _tab = i);
   }
 
+  /// 底栏四个内容 tab（推荐/视频/图文/帖子）跟手横滑切换；「我的」不参与横滑（v4.9）。
+  void _swipeTab(int dir) {
+    if (_tab < 0 || _tab > 3) return;
+    final next = _tab + dir;
+    if (next < 0 || next > 3) return;
+    _goTab(next);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: IndexedStack(
-        index: _tab,
-        children: [
-          GlobalFeedPage(onOpenSources: _pickSource, onSearch: _openSearch, active: _tab == 0),
-          AggListPage(kind: 'videos', onOpenSources: _pickSource, onSearch: _openSearch, onSwipe: (d) => _goTab(1 + d)),
-          AggListPage(kind: 'images', onOpenSources: _pickSource, onSearch: _openSearch, onSwipe: (d) => _goTab(2 + d)),
-          AggListPage(kind: 'posts', onOpenSources: _pickSource, onSearch: _openSearch, onSwipe: (d) => _goTab(3 + d)),
-          const MePage(),
-        ],
+      body: SwipeFollowPane(
+        canSwipePrev: _tab > 0 && _tab <= 3,
+        canSwipeNext: _tab >= 0 && _tab < 3,
+        onSwipe: _swipeTab,
+        child: IndexedStack(
+          index: _tab,
+          children: [
+            GlobalFeedPage(onOpenSources: _pickSource, onSearch: _openSearch, active: _tab == 0),
+            AggListPage(kind: 'videos', onOpenSources: _pickSource, onSearch: _openSearch),
+            AggListPage(kind: 'images', onOpenSources: _pickSource, onSearch: _openSearch),
+            AggListPage(kind: 'posts', onOpenSources: _pickSource, onSearch: _openSearch),
+            const MePage(),
+          ],
+        ),
       ),
       bottomNavigationBar: Container(
         decoration: const BoxDecoration(
@@ -450,7 +465,17 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(s.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  Row(children: [
+                    Flexible(child: Text(s.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600))),
+                    if (ClientResolver.instance.supports(s.key)) ...[
+                      const SizedBox(width: 5),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                        decoration: BoxDecoration(color: AppColors.brand50, borderRadius: BorderRadius.circular(4)),
+                        child: const Text('直连', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: AppColors.brand, height: 1.2)),
+                      ),
+                    ],
+                  ]),
                   const SizedBox(height: 2),
                   Text(s.desc, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: AppColors.text3)),
                 ],

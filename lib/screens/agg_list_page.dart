@@ -6,9 +6,9 @@ import '../api/mediahub_api.dart';
 import '../data/sources.dart';
 import '../models/models.dart';
 import '../theme/tokens.dart';
+import '../services/ui_layout.dart';
 import '../widgets/media_card.dart';
 import '../widgets/privacy_eye.dart';
-import '../widgets/route_image.dart';
 import 'board98_page.dart';
 import 'detail_page.dart';
 
@@ -49,12 +49,20 @@ class _AggListPageState extends State<AggListPage> {
       '';
 
   String get _filterPrefKey => 'mh_agg_filter_${widget.kind}';
+  int _gridCols = 2;
+  double _gridRatio = (16 / 9) / 1.68;
 
   @override
   void initState() {
     super.initState();
     _scroll.addListener(_onScroll);
+    UiLayout.notifier.addListener(_onLayoutChanged);
+    UiLayout.ensureFresh();
     _initFilters();
+  }
+
+  void _onLayoutChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _initFilters() async {
@@ -203,6 +211,7 @@ class _AggListPageState extends State<AggListPage> {
 
   @override
   void dispose() {
+    UiLayout.notifier.removeListener(_onLayoutChanged);
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
     super.dispose();
@@ -280,6 +289,13 @@ class _AggListPageState extends State<AggListPage> {
   @override
   Widget build(BuildContext context) {
     final isImage = widget.kind == 'images';
+    final isPost = widget.kind == 'posts';
+    final layout = UiLayout.current;
+    final cols = isPost ? layout.postColumns : (isImage ? layout.galleryColumns : layout.videoColumns);
+    _gridCols = cols;
+    _gridRatio = cols == 1
+        ? (isImage || isPost ? .68 : 1.35)
+        : (isImage || isPost ? (3 / 4) / 1.42 : (16 / 9) / 1.68);
     final srcs = <String>[];
     for (final it in _items) { if (it.src.isNotEmpty && !srcs.contains(it.src)) srcs.add(it.src); }
     final shown = _srcFilter == null ? _items : _items.where((it) => it.src == _srcFilter).toList();
@@ -389,6 +405,7 @@ class _AggListPageState extends State<AggListPage> {
               ),
             if (!_filtersReady)
               const Padding(padding: EdgeInsets.all(8), child: LinearProgressIndicator(minHeight: 2)),
+            // 主要内容区（横向跟手切换由外层 HomeShell 的 SwipeFollowPane 统一处理）
             Expanded(
               child: _loading && _items.isEmpty
                   ? const Center(child: CupertinoActivityIndicator(radius: 14))
@@ -412,108 +429,38 @@ class _AggListPageState extends State<AggListPage> {
                           : RefreshIndicator(
                               color: AppColors.brand,
                               onRefresh: () => _load(reset: true),
-                              child: widget.kind == 'posts'
-                                  ? ListView.separated(
-                                      controller: _scroll,
-                                      physics: const AlwaysScrollableScrollPhysics(),
-                                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-                                      itemCount: shown.length + (_loadingMore ? 1 : 0),
-                                      separatorBuilder: (_, __) => const Divider(height: 1, color: AppColors.border),
-                                      itemBuilder: (_, i) {
-                                        if (i >= shown.length) {
-                                          return const Padding(
-                                            padding: EdgeInsets.symmetric(vertical: 16),
-                                            child: Center(child: CupertinoActivityIndicator(radius: 12)),
-                                          );
-                                        }
-                                        final it = shown[i];
-                                        final metaParts = <String>[
-                                          if (it.author.isNotEmpty) it.author,
-                                          if (it.sub.isNotEmpty && it.sub != it.author) it.sub,
-                                          if (it.date.isNotEmpty) it.date,
-                                        ];
-                                        final cover = it.cover.isNotEmpty ? MediaHubApi.imageUrl(MediaHubApi.thumbUrl(it.cover, w: 400)) : '';
-                                        return InkWell(
-                                          onTap: () => _open(it),
-                                          child: Padding(
-                                            padding: const EdgeInsets.symmetric(vertical: 15),
-                                            child: Row(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Expanded(
-                                                  child: Column(
-                                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                                    children: [
-                                                      Text(
-                                                        it.title,
-                                                        maxLines: 2,
-                                                        overflow: TextOverflow.ellipsis,
-                                                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, height: 1.48),
-                                                      ),
-                                                      if (metaParts.isNotEmpty) ...[
-                                                        const SizedBox(height: 8),
-                                                        Text(
-                                                          metaParts.join(' · '),
-                                                          maxLines: 1,
-                                                          overflow: TextOverflow.ellipsis,
-                                                          style: const TextStyle(fontSize: 11, color: AppColors.text2),
-                                                        ),
-                                                      ],
-                                                    ],
-                                                  ),
-                                                ),
-                                                if (cover.isNotEmpty) ...[
-                                                  const SizedBox(width: 14),
-                                                  SizedBox(
-                                                    width: 90,
-                                                    height: 120,
-                                                    child: ClipRRect(
-                                                      borderRadius: BorderRadius.circular(12),
-                                                      child: PrivacyBlur(
-                                                        child: RouteImage(src: it.src, url: cover, cacheWidth: 320, fit: BoxFit.cover),
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ],
-                                              ],
-                                            ),
-                                          ),
-                                        );
-                                      },
-                                    )
-                                  : GridView.builder(
-                                      controller: _scroll,
-                                      physics: const AlwaysScrollableScrollPhysics(),
-                                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 32),
-                                      itemCount: shown.length + (_loadingMore ? 1 : 0),
-                                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                                        crossAxisCount: 2,
-                                        mainAxisSpacing: isImage ? 10 : 14,
-                                        crossAxisSpacing: isImage ? 8 : 12,
-                                        childAspectRatio: isImage ? (3 / 4) / 1.42 : (16 / 9) / 1.68,
-                                      ),
-                                      itemBuilder: (_, i) {
-                                        if (i >= shown.length) {
-                                          return const Center(child: CupertinoActivityIndicator(radius: 12));
-                                        }
-                                        final it = shown[i];
-                                        return MediaCard(item: it, src: it.src, videoRatio: !isImage, onTap: () => _open(it));
-                                      },
-                                    ),
+                              // v5.0: 帖子 tab 改为 2 列网格（列数读服务端布局配置），与图文一致。
+                              child: GridView.builder(
+                                controller: _scroll,
+                                physics: const AlwaysScrollableScrollPhysics(),
+                                padding: const EdgeInsets.fromLTRB(14, 12, 14, 32),
+                                itemCount: shown.length + (_loadingMore ? 1 : 0),
+                                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: _gridCols,
+                                  mainAxisSpacing: isImage || isPost ? 10 : 14,
+                                  crossAxisSpacing: isImage || isPost ? 8 : 12,
+                                  childAspectRatio: _gridRatio,
+                                ),
+                                itemBuilder: (_, i) {
+                                  if (i >= shown.length) {
+                                    return const Center(child: CupertinoActivityIndicator(radius: 12));
+                                  }
+                                  final it = shown[i];
+                                  return MediaCard(
+                                    key: ValueKey('post-card-${it.src}-${it.id}'),
+                                    item: it,
+                                    src: it.src,
+                                    videoRatio: !(isImage || isPost),
+                                    onTap: () => _open(it),
+                                  );
+                                },
+                              ),
                             ),
             ),
           ],
         ),
       ),
     );
-    if (widget.onSwipe == null) return body;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onHorizontalDragEnd: (d) {
-        final v = d.primaryVelocity ?? 0;
-        if (v.abs() > 220) widget.onSwipe!(v < 0 ? 1 : -1);
-      },
-      child: body,
-    );
+    return body;
   }
 }

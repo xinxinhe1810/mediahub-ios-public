@@ -80,6 +80,13 @@ class MediaItem {
     this.route = '',
   });
 
+  /// mhxs 帖里带视频（desc 形如「图包 3P + 23v」/「视频 3.94GB」/「纯视频」）→ 列表卡片打 VIP 标
+  bool get vipVideoHint {
+    if (src != 'mhxs') return false;
+    final t = '$title $desc';
+    return RegExp(r'\d+\s*[vV]\b|纯视频|视频\s*\d').hasMatch(t);
+  }
+
   factory MediaItem.fromJson(Map<String, dynamic> j) {
     return MediaItem(
       id: '${j['id'] ?? j['vid'] ?? ''}',
@@ -107,6 +114,7 @@ class MediaItem {
 
   List<String> get badges {
     final list = <String>[];
+    if (vipVideoHint) list.add('VIP');
     if (dl > 0) {
       list.add('下载中');
     } else if (downloaded) {

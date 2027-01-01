@@ -12,8 +12,9 @@ class DeclarativePlayRule {
   final Set<String> allowedHosts;
   final Map<String, String> headers;
   final String urlTemplate;
-  final String extractType; // json_path | regex
+  final String extractType; // json_path | regex | url
   final String extractExpr;
+  final String stripPrefix;
 
   const DeclarativePlayRule({
     required this.source,
@@ -25,6 +26,7 @@ class DeclarativePlayRule {
     required this.urlTemplate,
     required this.extractType,
     required this.extractExpr,
+    this.stripPrefix = '',
   });
 
   static DeclarativePlayRule? fromJson(Map<String, dynamic> j) {
@@ -35,7 +37,9 @@ class DeclarativePlayRule {
     if (ext is! Map) return null;
     final etype = '${ext['type'] ?? ''}'.trim();
     final expr = '${ext['expr'] ?? ''}'.trim();
-    if ((etype != 'json_path' && etype != 'regex') || expr.isEmpty) return null;
+    if (etype != 'json_path' && etype != 'regex' && etype != 'url') return null;
+    if (etype != 'url' && expr.isEmpty) return null;
+    final stripPrefix = '${play['stripPrefix'] ?? ''}'.trim();
     final hosts = <String>{};
     if (j['allowedHosts'] is List) {
       for (final h in (j['allowedHosts'] as List)) {
@@ -63,6 +67,7 @@ class DeclarativePlayRule {
       urlTemplate: tpl,
       extractType: etype,
       extractExpr: expr,
+      stripPrefix: stripPrefix,
     );
   }
 }
@@ -187,8 +192,13 @@ class ClientResolver {
   }) async {
     final rule = _rules[src];
     if (rule == null || !rule.enabled || isCoolingDown(src)) return null;
+    var _id = id;
+    if (rule.stripPrefix.isNotEmpty && _id.startsWith(rule.stripPrefix)) {
+      _id = _id.substring(rule.stripPrefix.length);
+    }
+    if (_id.isEmpty) return null;
     final rawUrl = rule.urlTemplate
-        .replaceAll('{id}', Uri.encodeQueryComponent(id))
+        .replaceAll('{id}', Uri.encodeQueryComponent(_id))
         .replaceAll('{ep}', '$ep');
     final uri = Uri.tryParse(rawUrl);
     if (uri == null || uri.scheme != 'https' || !rule.allowedHosts.contains(uri.host.toLowerCase())) {
@@ -199,7 +209,9 @@ class ClientResolver {
       final body = httpGet != null
           ? await httpGet(uri, rule.headers, timeout)
           : await _defaultGet(uri, rule.headers, timeout);
-      final mediaUrl = extractFromBody(body, rule.extractType, rule.extractExpr);
+      final mediaUrl = rule.extractType == 'url'
+          ? rawUrl
+          : extractFromBody(body, rule.extractType, rule.extractExpr);
       if (mediaUrl == null || mediaUrl.isEmpty) {
         recordFailure(src);
         return null;

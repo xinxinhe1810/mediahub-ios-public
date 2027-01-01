@@ -8,7 +8,6 @@ import '../state/ui_memory.dart';
 import '../theme/tokens.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/media_card.dart';
-import '../widgets/route_image.dart';
 import '../widgets/privacy_eye.dart';
 import 'board98_page.dart';
 import 'detail_page.dart';
@@ -19,7 +18,9 @@ import 'tags_pages.dart';
 import 'favorites_page.dart';
 import 'more_pages.dart';
 import '../services/source_cats.dart';
+import '../services/ui_layout.dart';
 import '../widgets/source_cat_bar.dart';
+import '../widgets/swipe_follow_pane.dart';
 
 /// 顶部一级分类 tab 的横滑目标：左滑下一个、右滑上一个，端点/低速返回 -1。
 int sourceTabSwipeTarget(int count, int current, double velocity) {
@@ -62,8 +63,14 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
     _scrollController = ScrollController(initialScrollOffset: UiMemory.scroll(widget.source.key));
     _scrollController.addListener(_onScroll);
     if (widget.source.key == 'local') _loadLocalDirs();
+    UiLayout.notifier.addListener(_onLayoutChanged);
+    UiLayout.ensureFresh();
     _load(reset: true);
     _loadCats();
+  }
+
+  void _onLayoutChanged() {
+    if (mounted) setState(() {});
   }
 
   /// 拉取当前源/当前 tab 的二级分类（失败/无则空，保持默认列表）。
@@ -122,6 +129,7 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
 
   @override
   void dispose() {
+    UiLayout.notifier.removeListener(_onLayoutChanged);
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     super.dispose();
@@ -174,11 +182,47 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
     }
   }
 
-  void _swipeTab(double velocity) {
+  /// 推荐 tab（rec/推荐 kind）；源站没有推荐页时为 null（底部不出现 推荐/列表 切换）。
+  TabDef? get _recTab {
+    for (final t in widget.source.tabs) {
+      if (t.key == 'rec' || t.label == '推荐') return t;
+    }
+    return null;
+  }
+
+  /// 主列表 tab：优先 home / new / latest 等主列表 kind，其次第一个非推荐 tab。
+  TabDef? get _listTab {
+    final rec = _recTab;
+    const prefer = ['home', 'new', 'latest', 'videos', 'rank', 'all'];
+    TabDef? fallback;
+    for (final key in prefer) {
+      for (final t in widget.source.tabs) {
+        if (t.key != rec?.key && t.key == key) return t;
+      }
+    }
+    for (final t in widget.source.tabs) {
+      if (t.key == rec?.key) continue;
+      fallback ??= t;
+    }
+    return fallback;
+  }
+
+  bool get _hasRecTabs => _recTab != null && _listTab != null;
+
+  /// 顶部一级 tab 行：有底部 推荐/列表 时只保留其它分类（推荐/主列表由底部入口承担）。
+  List<TabDef> get _topTabs {
+    if (!_hasRecTabs) return widget.source.tabs;
+    final skip = {_recTab!.key, _listTab!.key};
+    return widget.source.tabs.where((t) => !skip.contains(t.key)).toList();
+  }
+
+  /// 跟随拖动切换相邻一级 tab（-1 上一个 / +1 下一个）。
+  void _swipeTabDir(int dir) {
     final tabs = widget.source.tabs;
     final i = tabs.indexWhere((t) => t.key == _tab);
-    final next = sourceTabSwipeTarget(tabs.length, i, velocity);
-    if (next < 0) return;
+    if (i < 0) return;
+    final next = i + dir;
+    if (next < 0 || next >= tabs.length) return;
     _selectTab(tabs[next].key);
   }
 
@@ -219,18 +263,17 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
         child: Column(
           children: [
             _topbar(s),
-            _tabs(s),
+            if (_topTabs.isNotEmpty) _tabs(s),
             if (s.key != 'local') SourceCatBar(cats: _cats, selected: _selCats, onChanged: _applyCats),
             Expanded(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onHorizontalDragEnd: (d) {
-                  final v = d.primaryVelocity ?? 0;
-                  if (v.abs() > 220) _swipeTab(v);
-                },
+              child: SwipeFollowPane(
+                canSwipePrev: widget.source.tabs.indexWhere((t) => t.key == _tab) > 0,
+                canSwipeNext: widget.source.tabs.indexWhere((t) => t.key == _tab) < widget.source.tabs.length - 1,
+                onSwipe: _swipeTabDir,
                 child: _mainBody(s),
               ),
             ),
+            if (_hasRecTabs) _bottomTabs(s),
             _bottomActions(s),
           ],
         ),
@@ -273,35 +316,6 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
               ),
             ),
           ),
-          if (s.ratio == 'video') ...[
-            const SizedBox(width: 8),
-            GlassContainer(
-              borderRadius: BorderRadius.circular(999),
-              padding: const EdgeInsets.all(2),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  GestureDetector(
-                    onTap: () {
-                      if (_items.isEmpty) return;
-                      Navigator.of(context).push(CupertinoPageRoute(
-                        builder: (_) => DyFeedPage(source: s, items: _items, initialIndex: 0),
-                      ));
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      child: const Text('推荐', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.text2)),
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(color: AppColors.brand100, borderRadius: BorderRadius.circular(999)),
-                    child: const Text('列表', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.accent)),
-                  ),
-                ],
-              ),
-            ),
-          ],
           const Spacer(),
           GlassCircleButton(
             icon: Icons.tag_rounded,
@@ -337,15 +351,16 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
   }
 
   Widget _tabs(SourceDef s) {
+    final tabs = _topTabs;
     return SizedBox(
       height: 42,
       child: ListView.separated(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         scrollDirection: Axis.horizontal,
-        itemCount: s.tabs.length,
+        itemCount: tabs.length,
         separatorBuilder: (_, __) => const SizedBox(width: 18),
         itemBuilder: (_, i) {
-          final t = s.tabs[i];
+          final t = tabs[i];
           final on = t.key == _tab;
           return InkWell(
             onTap: () => _selectTab(t.key),
@@ -371,6 +386,52 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
     );
   }
 
+  /// 底部「推荐 / 列表」两个一级入口（v4.9）：推荐＝源站 rec/推荐 kind；列表＝主列表 kind。
+  Widget _bottomTabs(SourceDef s) {
+    final rec = _recTab!;
+    final listTab = _listTab!;
+    final onRec = _tab == rec.key;
+    Widget seg(String label, bool on, VoidCallback onTap, Key key) {
+      return Expanded(
+        child: InkWell(
+          key: key,
+          borderRadius: BorderRadius.circular(999),
+          onTap: onTap,
+          child: Container(
+            height: 34,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: on ? AppColors.brand100 : Colors.transparent,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                color: on ? AppColors.accent : AppColors.text2,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+      child: GlassContainer(
+        borderRadius: BorderRadius.circular(999),
+        padding: const EdgeInsets.all(3),
+        child: Row(
+          children: [
+            seg('推荐', onRec, () => _selectTab(rec.key), const ValueKey('source-bottom-tab-rec')),
+            seg('列表', !onRec, () => _selectTab(listTab.key), const ValueKey('source-bottom-tab-list')),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _mainBody(SourceDef s) {
     if (s.key == 'local' && _localDirs.isNotEmpty) {
       final sel = _localDirs.where((d) => d.cat == _lsCat).firstOrNull;
@@ -378,10 +439,10 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-            height: 34,
+            height: 42,
             child: ListView(
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
+              padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
               children: [
                 _dirChip('全部 ${_localDirs.fold<int>(0, (a, b) => a + b.n)}', '', _lsCat == ''),
                 for (final d in _localDirs)
@@ -391,10 +452,10 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
           ),
           if (sel != null && sel.kids.isNotEmpty)
             SizedBox(
-              height: 32,
+              height: 42,
               child: ListView(
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 14),
+                padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
                 children: [
                   _dirChip('全部 ${sel.kids.fold<int>(0, (a, b) => a + b.n)}', sel.cat, _lsCat == sel.cat, pref: true),
                   for (final k in sel.kids.take(30))
@@ -403,7 +464,7 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
               ),
             ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(15, 4, 15, 0),
+            padding: const EdgeInsets.fromLTRB(15, 8, 15, 0),
             child: Text(
               '当前：${_lsCat.isEmpty ? '全部' : _lsCat.replaceFirst('av/', '').replaceAll('/', ' / ')} · ${_items.length} 个视频',
               style: const TextStyle(fontSize: 10, color: AppColors.text3),
@@ -418,7 +479,7 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
 
   Widget _dirChip(String label, String cat, bool on, {bool pref = false}) {
     return Padding(
-      padding: const EdgeInsets.only(right: 6),
+      padding: const EdgeInsets.only(right: 8),
       child: InkWell(
         borderRadius: BorderRadius.circular(99),
         onTap: () {
@@ -471,21 +532,43 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
       return const Center(child: Text('这个源暂时没有数据', style: TextStyle(fontSize: 13, color: AppColors.text3)));
     }
     if (s.isThreadLayout) {
+      // v5.0: 帖子（98堂/海角/草榴等）改为 2 列网格，与图集/图文一致；列数读服务端下发配置。
+      final layout = UiLayout.current;
+      final cols = layout.postColumns;
       return RefreshIndicator(
         color: AppColors.brand,
         onRefresh: () => _load(reset: true),
-        child: ListView.separated(
+        child: GridView.builder(
           controller: _scrollController,
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(14, 6, 14, 24),
-          itemCount: _items.length,
-          separatorBuilder: (_, __) => const Divider(height: 1, color: AppColors.border),
-          itemBuilder: (_, i) => _threadRow(_items[i]),
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
+          itemCount: _items.length + (_loadingMore ? 1 : 0),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: cols,
+            mainAxisSpacing: 14,
+            crossAxisSpacing: 12,
+            childAspectRatio: cols == 1 ? .68 : .60,
+          ),
+          itemBuilder: (_, i) {
+            if (i >= _items.length) {
+              return const Center(child: CupertinoActivityIndicator(radius: 12));
+            }
+            final it = _items[i];
+            return MediaCard(
+              key: ValueKey('post-card-${it.id}'),
+              item: it,
+              src: s.key,
+              videoRatio: false,
+              onTap: () => _open(it),
+            );
+          },
         ),
       );
     }
     // v4.2: 短剧类统一 3:4 竖封面，普通视频/电影列表保留 16:9
     final video = s.isVideoRatio && s.group != '短剧类';
+    final layout = UiLayout.current;
+    final cols = s.ratio == 'image' ? layout.galleryColumns : layout.videoColumns;
     return RefreshIndicator(
       color: AppColors.brand,
       onRefresh: () => _load(reset: true),
@@ -495,10 +578,10 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
         padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
         itemCount: _items.length + (_loadingMore ? 1 : 0),
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 2,
+          crossAxisCount: cols,
           mainAxisSpacing: 14,
           crossAxisSpacing: 10,
-          childAspectRatio: video ? 1.04 : .60,
+          childAspectRatio: cols == 1 ? (video ? 1.35 : .68) : (video ? 1.04 : .60),
         ),
         itemBuilder: (_, i) {
           if (i >= _items.length) {
@@ -511,67 +594,15 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
     );
   }
 
-  Widget _threadRow(MediaItem it) {
-    final badges = it.badges.take(2).toList();
-    final img = MediaHubApi.imageUrl(it.cover);
-    return InkWell(
-      onTap: () => _open(it),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 11),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Wrap(
-                    spacing: 5,
-                    runSpacing: 4,
-                    children: [
-                      if (it.caption) BadgePill('图文'),
-                      if (it.downloaded) BadgePill('已入库'),
-                      if (it.follow) BadgePill('追更中'),
-                      if (badges.isNotEmpty && !it.caption && !it.downloaded && !it.follow) BadgePill(badges.first),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  PrivacyBlur(sigma: 8, child: Text(it.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, height: 1.4))),
-                  const SizedBox(height: 7),
-                  Text(
-                    [if (it.author.isNotEmpty) it.author, if (it.score.isNotEmpty) '热度 ${it.score}', if (it.corner.isNotEmpty) it.corner].join(' · '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 10, color: AppColors.text3),
-                  ),
-                ],
-              ),
-            ),
-            if (img.isNotEmpty) ...[
-              const SizedBox(width: 10),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(9),
-                child: SizedBox(
-                  width: 132,
-                  height: 88,
-                  child: PrivacyBlur(child: RouteImage(
-                    src: widget.source.key,
-                    url: img,
-                    fit: BoxFit.cover,
-                    errorWidget: Container(width: 94, height: 60, color: AppColors.surface2),
-                  )),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _bottomActions(SourceDef s) {
     final acts = s.actions.where((a) => a != '筛选').toList();
-    final icons = [Icons.tune_rounded, Icons.favorite_border_rounded, Icons.person_outline_rounded];
+    final _iconMap = {
+      '收藏': Icons.bookmark_border_rounded,
+      '我的': Icons.person_outline_rounded,
+      '下载': Icons.download_outlined,
+      '筛选': Icons.tune_rounded,
+    };
+    final icons = [for (final a in acts) _iconMap[a] ?? Icons.circle_outlined];
     return SafeArea(
       top: false,
       minimum: const EdgeInsets.fromLTRB(12, 0, 12, 8),

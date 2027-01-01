@@ -13,6 +13,7 @@ import 'more_pages.dart';
 import 'author_gallery_pages.dart';
 import 'agg_search_page.dart';
 import 'favorites_page.dart';
+import 'history_page.dart';
 import 'tags_pages.dart';
 
 class ProfilePage extends StatefulWidget {
@@ -158,7 +159,7 @@ class _ProfilePageState extends State<ProfilePage> {
             _row(Icons.travel_explore_rounded, '聚合搜索', '插件 + 自建源并行搜', onTap: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const AggSearchPage()))),
             _row(Icons.tag_rounded, '标签广场', '全站 / 单源标签聚合', onTap: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const TagsPage()))),
             _row(Icons.filter_alt_outlined, '过滤词管理', '关键词过滤', onTap: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const FiltersPage()))),
-            _row(Icons.receipt_long_outlined, '账本', '观看与下载台账', onTap: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const LedgerPage()))),
+            _row(Icons.history_rounded, '观看记录', '最近看过的', onTap: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const HistoryPage()))),
             _row(Icons.favorite_border_rounded, '喜欢 / 不喜欢', '管理我的清单', onTap: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const FavoritesPage()))),
           ]),
           const SizedBox(height: 12),

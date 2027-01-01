@@ -6,6 +6,7 @@ import '../data/sources.dart';
 import '../models/models.dart';
 import '../navigation/transitions.dart';
 import '../theme/tokens.dart';
+import '../services/ui_layout.dart';
 import '../widgets/privacy_eye.dart';
 import '../widgets/media_card.dart';
 import 'board98_page.dart';
@@ -73,11 +74,18 @@ class _AuthorPageState extends State<AuthorPage> {
     _scroll.addListener(() {
       if (!_loading && !_loadingMore && !_end && _scroll.position.pixels > _scroll.position.maxScrollExtent - 400) _load();
     });
+    UiLayout.notifier.addListener(_onLayoutChanged);
+    UiLayout.ensureFresh();
     _load();
+  }
+
+  void _onLayoutChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    UiLayout.notifier.removeListener(_onLayoutChanged);
     _scroll.dispose();
     super.dispose();
   }
@@ -128,7 +136,10 @@ class _AuthorPageState extends State<AuthorPage> {
   @override
   Widget build(BuildContext context) {
     final src = findSource(widget.src);
+    final isPost = (src != null && src.group == '帖子类') || widget.src == '98t';
     final isPortrait = _filterTab == 3 || (src != null && (src.group == '短剧类' || src.group == '图集类' || src.group == '帖子类'));
+    final layout = UiLayout.current;
+    final cols = isPost ? layout.postColumns : (isPortrait ? layout.galleryColumns : layout.videoColumns);
     final displayItems = _filterTab == 1
         ? _items.reversed.toList()
         : (_filterTab == 3 ? _items.where((x) => x.kind == 'image' || x.type == 'image' || x.type == 'gallery').toList() : _items);
@@ -219,10 +230,12 @@ class _AuthorPageState extends State<AuthorPage> {
                         padding: const EdgeInsets.fromLTRB(14, 6, 14, 28),
                         itemCount: shown.length + (_loadingMore ? 1 : 0),
                         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 2,
+                          crossAxisCount: cols,
                           mainAxisSpacing: 14,
                           crossAxisSpacing: 12,
-                          childAspectRatio: isPortrait ? (3 / 4) / 1.42 : (16 / 9) / 1.68,
+                          childAspectRatio: cols == 1
+                              ? (isPortrait ? .68 : 1.35)
+                              : (isPortrait ? (3 / 4) / 1.42 : (16 / 9) / 1.68),
                         ),
                         itemBuilder: (_, i) {
                           if (i >= shown.length) return const Center(child: CupertinoActivityIndicator(radius: 12));
@@ -267,7 +280,19 @@ class _GalleryPageState extends State<GalleryPage> {
   @override
   void initState() {
     super.initState();
+    UiLayout.notifier.addListener(_onLayoutChanged);
+    UiLayout.ensureFresh();
     _load();
+  }
+
+  void _onLayoutChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    UiLayout.notifier.removeListener(_onLayoutChanged);
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -294,7 +319,12 @@ class _GalleryPageState extends State<GalleryPage> {
           : GridView.builder(
               padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
               itemCount: _items.length,
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, mainAxisSpacing: 14, crossAxisSpacing: 12, childAspectRatio: 3 / 4 / 1.42),
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: UiLayout.current.galleryColumns,
+                mainAxisSpacing: 14,
+                crossAxisSpacing: 12,
+                childAspectRatio: UiLayout.current.galleryColumns == 1 ? .68 : 3 / 4 / 1.42,
+              ),
               itemBuilder: (_, i) {
                 final g = _items[i];
                 final gid = int.tryParse('${g['id']}') ?? 0;

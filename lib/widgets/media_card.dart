@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../api/mediahub_api.dart';
 import '../models/models.dart';
+import '../services/ui_layout.dart';
 import '../state/privacy.dart';
 import '../theme/tokens.dart';
 import 'route_image.dart';
@@ -93,6 +94,14 @@ class MediaCard extends StatelessWidget {
   }
 
   Widget _buildCard(String img, List<String> badges) {
+    final layout = UiLayout.current;
+    final cornerText = item.eps > 1
+        ? item.corner
+        : (layout.showDuration ? item.corner : '');
+    final metaParts = <String>[
+      if (layout.showAuthor && item.author.isNotEmpty) item.author,
+      if (layout.showScore && item.score.isNotEmpty) '热度 ${item.score}',
+    ];
     return InkWell(
       borderRadius: BorderRadius.circular(12),
       onTap: onTap,
@@ -139,7 +148,7 @@ class MediaCard extends StatelessWidget {
                       child: Text(sourceLabel(src), style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600)),
                     ),
                   ),
-                  if (item.corner.isNotEmpty)
+                  if (cornerText.isNotEmpty)
                     Positioned(
                       right: 6,
                       bottom: 6,
@@ -150,7 +159,7 @@ class MediaCard extends StatelessWidget {
                           borderRadius: BorderRadius.circular(5),
                         ),
                         child: Text(
-                          item.corner,
+                          cornerText,
                           style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
                         ),
                       ),
@@ -166,10 +175,10 @@ class MediaCard extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, height: 1.35),
           ),
-          if (item.author.isNotEmpty || item.score.isNotEmpty) ...[
+          if (metaParts.isNotEmpty) ...[
             const SizedBox(height: 3),
             Text(
-              item.author.isNotEmpty ? item.author : '热度 ${item.score}',
+              metaParts.join(' · '),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 11, color: AppColors.text3),

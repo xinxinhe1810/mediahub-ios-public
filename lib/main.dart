@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +9,7 @@ import 'player/local_hls_proxy.dart';
 import 'screens/home_shell.dart';
 import 'services/network_probe.dart';
 import 'services/playback_settings.dart';
+import 'services/ui_layout.dart';
 import 'state/privacy.dart';
 import 'state/server_config.dart';
 import 'theme/tokens.dart';
@@ -17,7 +20,7 @@ Future<void> main() async {
   PaintingBinding.instance.imageCache.maximumSizeBytes = 220 << 20;
   PaintingBinding.instance.imageCache.maximumSize = 300;
   // 两个 prefs 并行读取；MediaKit 延迟到首次播放前初始化
-  await Future.wait([ServerConfig.load(), Privacy.load(), PlaybackSettings.load(), MediaHubPlayInfoApi.ensureLoaded()]);
+  await Future.wait([ServerConfig.load(), Privacy.load(), PlaybackSettings.load(), MediaHubPlayInfoApi.ensureLoaded(), UiLayout.load()]);
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
     statusBarIconBrightness: Brightness.light,
@@ -29,6 +32,8 @@ Future<void> main() async {
     LocalHlsProxy.instance.prestart();
     // 启动网络探测（LAN / Tailscale / IPv6 / 公网）→ 给 RouteRanker 提供新鲜排序依据
     NetworkProbe.run();
+    // 服务端界面布局（列数/卡片字段开关）：先缓存后拉取，失败静默
+    unawaited(UiLayout.refresh(force: true));
   });
 }
 

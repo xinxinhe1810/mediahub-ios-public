@@ -5,6 +5,7 @@ import '../api/mediahub_api.dart';
 import '../data/sources.dart';
 import '../models/models.dart';
 import '../theme/tokens.dart';
+import '../services/ui_layout.dart';
 import '../widgets/confirm_unlike.dart';
 import '../widgets/route_image.dart';
 import '../widgets/privacy_eye.dart';
@@ -26,7 +27,19 @@ class _FavoritesPageState extends State<FavoritesPage> {
   @override
   void initState() {
     super.initState();
+    UiLayout.notifier.addListener(_onLayoutChanged);
+    UiLayout.ensureFresh();
     _load();
+  }
+
+  void _onLayoutChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    UiLayout.notifier.removeListener(_onLayoutChanged);
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -110,7 +123,12 @@ class _FavoritesPageState extends State<FavoritesPage> {
               : GridView.builder(
                   padding: const EdgeInsets.fromLTRB(14, 10, 14, 28),
                   itemCount: _items.length,
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, mainAxisSpacing: 14, crossAxisSpacing: 12, childAspectRatio: (16 / 9) / 1.68),
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: UiLayout.current.videoColumns,
+                    mainAxisSpacing: 14,
+                    crossAxisSpacing: 12,
+                    childAspectRatio: UiLayout.current.videoColumns == 1 ? 1.35 : (16 / 9) / 1.68,
+                  ),
                   itemBuilder: (_, i) {
                     final it = _items[i];
                     final img = MediaHubApi.imageUrl('${it['cover'] ?? ''}');

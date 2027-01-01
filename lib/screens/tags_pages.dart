@@ -5,6 +5,7 @@ import '../api/mediahub_api.dart';
 import '../data/sources.dart';
 import '../models/models.dart';
 import '../theme/tokens.dart';
+import '../services/ui_layout.dart';
 import '../widgets/media_card.dart';
 import '../widgets/route_image.dart';
 import '../widgets/privacy_eye.dart';
@@ -141,7 +142,19 @@ class _TagItemsPageState extends State<TagItemsPage> {
   @override
   void initState() {
     super.initState();
+    UiLayout.notifier.addListener(_onLayoutChanged);
+    UiLayout.ensureFresh();
     _load();
+  }
+
+  void _onLayoutChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    UiLayout.notifier.removeListener(_onLayoutChanged);
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -182,12 +195,12 @@ class _TagItemsPageState extends State<TagItemsPage> {
               : GridView.builder(
                   padding: const EdgeInsets.fromLTRB(14, 10, 14, 28),
                   itemCount: _items.length,
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: UiLayout.current.videoColumns,
                     mainAxisSpacing: 14,
                     crossAxisSpacing: 12,
                     // v4.2: 非单源混排列表统一 3:4，避免同行横竖混排留白
-                    childAspectRatio: (3 / 4) / 1.42,
+                    childAspectRatio: UiLayout.current.videoColumns == 1 ? .68 : (3 / 4) / 1.42,
                   ),
                   itemBuilder: (_, i) {
                     final it = _items[i];
