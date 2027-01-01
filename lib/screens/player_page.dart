@@ -14,6 +14,7 @@ import '../models/models.dart';
 import '../services/last_route.dart';
 import '../services/playback_settings.dart';
 import '../services/route_prefs.dart';
+import '../services/reason_text.dart';
 import '../theme/tokens.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/privacy_eye.dart';
@@ -114,6 +115,7 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _switchingRoute = false;
   bool _resolving = false;
   bool _resolveError = false;
+  String _resolveNotice = '';
   bool _epDrawerOpen = false;
   int _epRange = 0;
   int _curEp = 1;
@@ -491,6 +493,7 @@ class _PlayerPageState extends State<PlayerPage> {
     setState(() {
       _resolving = true;
       _resolveError = false;
+      _resolveNotice = '';
       _error = false;
       _ready = false;
     });
@@ -527,16 +530,20 @@ class _PlayerPageState extends State<PlayerPage> {
       if (!mounted) return;
       setState(() => _resolving = false);
       await _startPlayback(n);
-    } catch (_) {
+    } catch (e) {
       if (widget.src.isNotEmpty && widget.id.isNotEmpty) {
         MediaHubApi.instance.reportRoute(widget.src, 'video', _route,
             DateTime.now().difference(t0).inMilliseconds, false,
             extra: {'page': retry ? 'player_resolve_retry' : 'player_detail_open'});
       }
       if (!mounted) return;
+      final _msg = e is PlayResolveException
+          ? e.notice
+          : (e is TimeoutException ? reasonNotice('timeout') : playReasonNotice(''));
       setState(() {
         _resolving = false;
         _resolveError = true;
+        _resolveNotice = _msg;
         _error = true;
         _ready = false;
       });
@@ -1236,7 +1243,7 @@ class _PlayerPageState extends State<PlayerPage> {
                           children: [
                             const Icon(Icons.error_outline_rounded, color: Colors.white54, size: 40),
                             const SizedBox(height: 10),
-                            Text(_resolveError ? '播放线路解析失败，请重试或换线路' : '播放失败，稍后重试',
+                            Text(_resolveError ? (_resolveNotice.isNotEmpty ? _resolveNotice : '播放地址解析失败，请重试或换线路') : '播放失败，稍后重试',
                                 style: const TextStyle(color: Colors.white70, fontSize: 13)),
                             const SizedBox(height: 12),
                             Row(

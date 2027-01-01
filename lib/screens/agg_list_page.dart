@@ -7,6 +7,7 @@ import '../data/sources.dart';
 import '../models/models.dart';
 import '../theme/tokens.dart';
 import '../services/ui_layout.dart';
+import '../services/reason_text.dart';
 import '../widgets/media_card.dart';
 import '../widgets/privacy_eye.dart';
 import 'board98_page.dart';
@@ -31,6 +32,10 @@ class _AggListPageState extends State<AggListPage> {
   bool _loading = true;
   bool _loadingMore = false;
   bool _failed = false;
+  String _reason = '';
+  String _notice = '';
+  bool _fetching = false;
+  String _failedMsg = '';
   bool _end = false;
   int _page = 1;
   String? _srcFilter;
@@ -292,12 +297,17 @@ class _AggListPageState extends State<AggListPage> {
         _loadingMore = false;
         _end = r.items.isEmpty || add.isEmpty;
         _page += 1;
+        _reason = r.reason;
+        _notice = r.noticeText;
+        _fetching = r.fetching || r.reason == 'fetching';
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted || seq != _seq) return;
+      final _msg = '$e'.contains('TimeoutException') ? reasonNotice('timeout') : reasonNotice('network');
       setState(() {
         _loading = false;
         _loadingMore = false;
+        _failedMsg = _msg;
         if (reset) _failed = true;
       });
     }
@@ -456,7 +466,7 @@ class _AggListPageState extends State<AggListPage> {
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Text('聚合内容加载失败', style: TextStyle(color: AppColors.text2)),
+                              Text(_failedMsg.isNotEmpty ? _failedMsg : '聚合内容加载失败（服务连接异常）', style: const TextStyle(color: AppColors.text2), textAlign: TextAlign.center),
                               const SizedBox(height: 10),
                               CupertinoButton.filled(
                                 color: AppColors.brand,
@@ -467,7 +477,26 @@ class _AggListPageState extends State<AggListPage> {
                           ),
                         )
                       : _items.isEmpty
-                          ? const Center(child: Text('暂时没有可聚合的内容', style: TextStyle(color: AppColors.text3)))
+                          ? Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                      _fetching || _reason == 'fetching'
+                                          ? '正在从源站抓取…'
+                                          : (_notice.isNotEmpty ? _notice : '暂时没有可聚合的内容'),
+                                      style: const TextStyle(color: AppColors.text3),
+                                      textAlign: TextAlign.center),
+                                  if (_fetching || _notice.isNotEmpty) ...[
+                                    const SizedBox(height: 8),
+                                    TextButton(
+                                      onPressed: () => _load(reset: true),
+                                      child: const Text('重试'),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            )
                           : RefreshIndicator(
                               color: AppColors.brand,
                               onRefresh: () => _load(reset: true),

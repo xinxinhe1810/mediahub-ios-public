@@ -1,3 +1,5 @@
+import '../services/reason_text.dart';
+
 class TabDef {
   final String key;
   final String label;
@@ -202,6 +204,11 @@ class MediaDetail {
   final String unplayableReason;
   final bool paid;
 
+  /// v5.3 失败原因分类（后端 reason：fetching/not_found/timeout/upstream_error/network/parse_error/...）。
+  final String reason;
+  final bool fetching;
+  final bool retryable;
+
   const MediaDetail({
     required this.id,
     required this.title,
@@ -231,6 +238,9 @@ class MediaDetail {
     this.notice = '',
     this.unplayableReason = '',
     this.paid = false,
+    this.reason = '',
+    this.fetching = false,
+    this.retryable = false,
   });
 
   static bool _truthy(dynamic v) {
@@ -263,14 +273,22 @@ class MediaDetail {
 
   /// 提示条文案：notice 优先，否则按 offline / transient 兜底；无提示返回空串。
   String get noticeText {
-    if (notice.trim().isNotEmpty) return notice.trim();
-    if (offline) return '源站已下架，无法播放';
-    if (transient) return '源站暂时无法访问，请稍后再试';
+    final n = notice.trim();
+    if (n.isNotEmpty) return n;
+    if (reason.trim().isNotEmpty) {
+      final r = reasonNotice(reason);
+      if (r.isNotEmpty) return r;
+    }
+    if (fetching) return '正在从源站抓取，请稍后重试';
+    if (offline) return reasonNotice('not_found');
+    if (transient) return reasonNotice('upstream_error');
     return '';
   }
 
   /// 是否处于不可播/不可看状态（此态不预热、不显示预加载 tag、点播放只 toast）。
-  bool get blocked => offline || transient || paidVideo;
+  bool get blocked => offline || transient || fetching || paidVideo;
+
+  bool get canRetry => retryable || reasonRetryable(reason);
 
   factory MediaDetail.fromJson(Map<String, dynamic> j) {
     final tags = <String>[];
@@ -386,6 +404,9 @@ class MediaDetail {
       notice: '${j['notice'] ?? ''}'.trim(),
       unplayableReason: '${j['unplayable_reason'] ?? ''}'.trim(),
       paid: _truthy(j['paid']),
+      reason: '${j['reason'] ?? ''}'.trim(),
+      fetching: _truthy(j['fetching']),
+      retryable: _truthy(j['retryable']),
     );
   }
 }
@@ -393,7 +414,16 @@ class MediaDetail {
 class ListResult {
   final List<MediaItem> items;
   final bool hasMore;
-  const ListResult(this.items, this.hasMore);
+  /// 失败原因分类（空 = 正常；fetching/not_found/timeout/upstream_error/network/...）。
+  final String reason;
+  final String notice;
+  final bool fetching;
+  final bool retryable;
+  const ListResult(this.items, this.hasMore,
+      {this.reason = '', this.notice = '', this.fetching = false, this.retryable = false});
+
+  String get noticeText => noticeForReason(reason, notice: notice);
+  bool get canRetry => retryable || reasonRetryable(reason);
 }
 
 

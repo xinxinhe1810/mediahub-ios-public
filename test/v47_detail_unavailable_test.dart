@@ -72,11 +72,11 @@ void main() {
       final off = MediaDetail.fromJson({'id': '7', 'offline': true, 'offline_reason': '版权下架'});
       expect(off.offline, isTrue);
       expect(off.offlineReason, '版权下架');
-      expect(off.noticeText, '源站已下架，无法播放');
+      expect(off.noticeText, '源站找不到这条内容（可能已下架）');
 
       final tr = MediaDetail.fromJson({'id': '8', 'transient': true});
       expect(tr.transient, isTrue);
-      expect(tr.noticeText, '源站暂时无法访问，请稍后再试');
+      expect(tr.noticeText, '源站服务异常，请稍后重试');
 
       final noticeFirst = MediaDetail.fromJson({'id': '9', 'notice': '自定义提示', 'offline': true});
       expect(noticeFirst.noticeText, '自定义提示');
@@ -216,11 +216,11 @@ void main() {
           onM3u8: () => m3u8Hits++,
           onWarm: (_) => warmCalls++);
 
-      expect(find.text('源站已下架，无法播放'), findsOneWidget);
+      expect(find.text('源站找不到这条内容（可能已下架）'), findsOneWidget);
       expect(find.byKey(const ValueKey('detail-notice')), findsOneWidget);
       expect(m3u8Hits, 0);
       expect(warmCalls, 0);
-      await expectBlockedPlay(tester, '源站已下架，无法播放');
+      await expectBlockedPlay(tester, '源站找不到这条内容（可能已下架）');
     });
 
     testWidgets('transient：提示条 + 重试 + 禁播 toast + 不预热', (tester) async {
@@ -240,11 +240,11 @@ void main() {
           onM3u8: () => m3u8Hits++,
           onWarm: (_) => warmCalls++);
 
-      expect(find.text('源站暂时无法访问，请稍后再试'), findsOneWidget);
+      expect(find.text('源站服务异常，请稍后重试'), findsOneWidget);
       expect(find.byKey(const ValueKey('detail-notice-retry')), findsOneWidget);
       expect(m3u8Hits, 0);
       expect(warmCalls, 0);
-      await expectBlockedPlay(tester, '源站暂时无法访问，请稍后再试');
+      await expectBlockedPlay(tester, '源站服务异常，请稍后重试');
     });
 
     testWidgets('notice 优先于 offline/transient 兜底文案', (tester) async {
@@ -281,7 +281,7 @@ void main() {
       expect(find.text('列表标题'), findsOneWidget, reason: '保留列表预填标题');
       expect(find.text('列表简介'), findsOneWidget, reason: '保留列表预填简介');
       expect(find.byKey(const ValueKey('detail-notice')), findsOneWidget);
-      expect(find.text('源站暂时无法访问，请稍后再试'), findsOneWidget);
+      expect(find.text('源站服务异常，请稍后重试'), findsOneWidget);
       expect(find.byKey(const ValueKey('detail-retry')), findsOneWidget);
     });
 

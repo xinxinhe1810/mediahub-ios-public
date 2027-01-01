@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../player/local_hls_proxy.dart';
 import '../services/route_prefs.dart';
+import '../services/reason_text.dart';
 
 import '../api/mediahub_api.dart';
 import '../data/sources.dart';
@@ -61,6 +62,8 @@ class _DetailPageState extends State<DetailPage> {
   List<MediaItem> _related = const [];
   bool _loading = true;
   bool _error = false;
+  bool _autoRetried = false;
+  Timer? _autoRetryTimer;
 
   Set<int> _doneEps = {};
   int _curEp = 1; // 详情页当前选集，仅用于高亮；播放统一进 PlayerPage 竖屏全屏
@@ -97,6 +100,7 @@ class _DetailPageState extends State<DetailPage> {
     _preloadGen++;
     _preloadReadyTimer?.cancel();
     _preloadFadeTimer?.cancel();
+    _autoRetryTimer?.cancel();
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
     super.dispose();
@@ -116,13 +120,13 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool force = false}) async {
     setState(() {
       _loading = true;
       _error = false;
     });
     try {
-      final d = await MediaHubApi.instance.detail(widget.source.key, widget.item.id);
+      final d = await MediaHubApi.instance.detail(widget.source.key, widget.item.id, refresh: force);
       if (!mounted) return;
       // v5.0: 同源上次成功线路：b 的线路列表有同名 line（code/name/id）时直接选中该线路。
       if (d.lines.length > 1) {
@@ -140,6 +144,14 @@ class _DetailPageState extends State<DetailPage> {
         _loading = false;
         _error = d.title.isEmpty && d.imgs.isEmpty && d.eps.isEmpty;
       });
+      // 抓取中（后台仍在回源）：4 秒后自动重试一次，避免用户盯着空页；只重试一次防循环。
+      if (d.fetching && !_autoRetried) {
+        _autoRetried = true;
+        _autoRetryTimer?.cancel();
+        _autoRetryTimer = Timer(const Duration(seconds: 4), () {
+          if (mounted) _load(force: true);
+        });
+      }
       if (_error) return;
       // 观看记录：详情打开成功即上报（fire-and-forget，失败静默）
       unawaited(MediaHubApi.instance.historyAdd(
@@ -207,10 +219,8 @@ class _DetailPageState extends State<DetailPage> {
   Future<void> _play({int ep = 1}) async {
     final d = _detail;
     if (d == null) return;
-    if (d.offline || d.transient) {
-      _toast(d.notice.trim().isNotEmpty
-          ? d.notice.trim()
-          : (d.offline ? '源站已下架，无法播放' : '源站暂时无法访问，请稍后再试'));
+    if (d.offline || d.transient || d.fetching) {
+      _toast(d.noticeText.isNotEmpty ? d.noticeText : '这条内容当前不可播放，请稍后重试');
       return;
     }
     if (d.paidVideo) {
@@ -482,7 +492,7 @@ class _DetailPageState extends State<DetailPage> {
             Center(
               child: CupertinoButton.filled(
                 key: const ValueKey('detail-retry'),
-                onPressed: _load,
+                onPressed: () => _load(force: true),
                 color: AppColors.brand,
                 child: const Text('重试'),
               ),
@@ -495,20 +505,17 @@ class _DetailPageState extends State<DetailPage> {
 
   /// 解析失败 / 源站不可达：保留列表预填 + 提示条 + 重试，不退化成空页。
   Widget _buildUnavailable(MediaDetail? d) {
-    final msg = (d?.noticeText.isNotEmpty == true)
-        ? d!.noticeText
-        : (d?.error.isNotEmpty == true)
-            ? d!.error
-            : (d?.transient == true
-                ? '源站暂时无法访问，请稍后再试'
-                : (d?.offline == true ? '源站已下架，无法播放' : '原站详情暂时不可用，已保留你的喜欢记录'));
+    final reason = d?.reason ?? '';
+    final msg = noticeForReason(reason,
+        notice: d?.noticeText ?? '',
+        fallback: '详情加载失败，请返回重试');
     return _buildPrefill(
       loading: false,
       coverUrl: d?.cover ?? '',
       title: d?.title ?? '',
       desc: d?.desc ?? '',
       notice: msg,
-      showRetry: true,
+      showRetry: d == null || d.canRetry || d.transient || d.fetching,
     );
   }
 
@@ -665,7 +672,7 @@ class _DetailPageState extends State<DetailPage> {
                             const SizedBox(height: 14),
                             if (d.noticeText.isNotEmpty || d.error.isNotEmpty) ...[
                               _noticeBar(d.noticeText.isNotEmpty ? d.noticeText : d.error,
-                                  key: const ValueKey('detail-notice'), showRetry: d.transient),
+                                  key: const ValueKey('detail-notice'), showRetry: d.canRetry || d.transient || d.fetching),
                               const SizedBox(height: 12),
                             ],
                             PrivacyBlur(child: Text(d.title, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700, height: 1.35))),
@@ -1098,7 +1105,7 @@ class _DetailPageState extends State<DetailPage> {
     if (d.offline || d.transient) {
       _toast(d.notice.trim().isNotEmpty
           ? d.notice.trim()
-          : (d.offline ? '源站已下架，无法下载' : '源站暂时无法访问，请稍后再试'));
+          : (d.offline ? '源站找不到这条内容（可能已下架）' : d.noticeText));
       return;
     }
     if (d.paidVideo) {

@@ -6,6 +6,7 @@ import '../data/sources.dart';
 import '../models/models.dart';
 import '../theme/tokens.dart';
 import '../services/ui_layout.dart';
+import '../services/reason_text.dart';
 import '../widgets/media_card.dart';
 import '../widgets/privacy_eye.dart';
 import 'detail_page.dart';
@@ -58,6 +59,10 @@ class _KindItemsPageState extends State<KindItemsPage> {
   bool _loadingMore = false;
   bool _end = false;
   bool _failed = false;
+  String _reason = '';
+  String _notice = '';
+  bool _fetching = false;
+  String _failedMsg = '';
 
   @override
   void initState() {
@@ -98,12 +103,22 @@ class _KindItemsPageState extends State<KindItemsPage> {
         _page += 1;
         _loading = false;
         _loadingMore = false;
+        _reason = r.reason;
+        _notice = r.noticeText;
+        _fetching = r.fetching || r.reason == 'fetching';
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
+      final _s = '$e';
+      final _msg = _s.contains('TimeoutException') || _s.contains('timeout')
+          ? reasonNotice('timeout')
+          : (_s.contains('SocketException') || _s.contains('Connection') || _s.contains('ENETUNREACH'))
+              ? reasonNotice('network')
+              : '加载失败（服务连接异常），请稍后重试';
       setState(() {
         _loading = false;
         _loadingMore = false;
+        _failedMsg = _msg;
         _failed = _items.isEmpty;
         _end = true;
       });
@@ -133,11 +148,38 @@ class _KindItemsPageState extends State<KindItemsPage> {
                       });
                       _load();
                     },
-                    child: const Text('加载失败，点击重试', style: TextStyle(color: AppColors.text3, fontSize: 12)),
+                    child: Text(_failedMsg.isNotEmpty ? '$_failedMsg · 点击重试' : '加载失败，点击重试',
+                        style: const TextStyle(color: AppColors.text3, fontSize: 12, height: 1.4),
+                        textAlign: TextAlign.center),
                   ),
                 )
               : _items.isEmpty
-                  ? const Center(child: Text('暂时没有相关内容', style: TextStyle(color: AppColors.text3, fontSize: 12)))
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                              _fetching || _reason == 'fetching'
+                                  ? '正在从源站抓取…'
+                                  : (_notice.isNotEmpty ? _notice : '暂时没有相关内容'),
+                              style: const TextStyle(color: AppColors.text3, fontSize: 12),
+                              textAlign: TextAlign.center),
+                          if (_fetching || _notice.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            TextButton(
+                              onPressed: () {
+                                setState(() {
+                                  _loading = true;
+                                  _page = 1;
+                                });
+                                _load();
+                              },
+                              child: const Text('重试', style: TextStyle(color: AppColors.text3, fontSize: 12)),
+                            ),
+                          ],
+                        ],
+                      ),
+                    )
                   : GridView.builder(
                       controller: _scroll,
                       padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),

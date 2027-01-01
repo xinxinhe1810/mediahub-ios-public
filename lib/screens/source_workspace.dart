@@ -19,6 +19,7 @@ import 'favorites_page.dart';
 import 'more_pages.dart';
 import '../services/source_cats.dart';
 import '../services/ui_layout.dart';
+import '../services/reason_text.dart';
 import '../widgets/cat_bar.dart';
 import '../widgets/source_cat_bar.dart';
 import '../widgets/swipe_follow_pane.dart';
@@ -47,6 +48,10 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
   bool _loadingMore = false;
   bool _hasMore = true;
   bool _error = false;
+  String _loadErrorMsg = '';
+  String _listReason = '';
+  String _listNotice = '';
+  bool _listFetching = false;
   int _page = 1;
   int _requestId = 0;
   List<LocalDir> _localDirs = [];
@@ -156,6 +161,10 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
       setState(() {
         _loading = true;
         _error = false;
+        _loadErrorMsg = '';
+        _listReason = '';
+        _listNotice = '';
+        _listFetching = false;
         _items.clear();
         _page = 1;
         _hasMore = true;
@@ -177,12 +186,22 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
         _page += 1;
         _loading = false;
         _loadingMore = false;
+        _listReason = res.reason;
+        _listNotice = res.noticeText;
+        _listFetching = res.fetching || res.reason == 'fetching';
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted || rid != _requestId) return;
+      final _s = '$e';
+      final _msg = _s.contains('TimeoutException') || _s.contains('timeout')
+          ? reasonNotice('timeout')
+          : (_s.contains('SocketException') || _s.contains('Connection') || _s.contains('ENETUNREACH'))
+              ? reasonNotice('network')
+              : '加载失败（服务连接异常），请稍后重试';
       setState(() {
         _loading = false;
         _loadingMore = false;
+        _loadErrorMsg = _msg;
         // 加载下一页失败（例如海角个别分类回源超时）不要把已有列表清空成错误页
         if (_items.isEmpty) _error = true;
       });
@@ -494,7 +513,12 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
   Widget _recFeedBody(SourceDef s) {
     if (_loading) return const Center(child: CupertinoActivityIndicator(radius: 14));
     if (_error) return _errorView();
-    if (_items.isEmpty) return const Center(child: Text('这个源暂时没有数据', style: TextStyle(fontSize: 13, color: AppColors.text3)));
+    if (_items.isEmpty) {
+      final _emptyMsg = _listFetching || _listReason == 'fetching'
+          ? '正在从源站抓取…'
+          : (_listNotice.isNotEmpty ? _listNotice : '这个源暂时没有内容');
+      return Center(child: Text(_emptyMsg, style: const TextStyle(fontSize: 13, color: AppColors.text3)));
+    }
     return DyFeedPage(
       key: ValueKey('source-rec-feed-${s.key}'),
       source: s,
@@ -512,7 +536,7 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
         children: [
           const Icon(Icons.cloud_off_rounded, size: 36, color: AppColors.text3),
           const SizedBox(height: 10),
-          const Text('加载失败，请检查 MediaHub 服务', style: TextStyle(fontSize: 13, color: AppColors.text2)),
+          Text(_loadErrorMsg.isNotEmpty ? _loadErrorMsg : '加载失败（服务连接异常），请稍后重试', style: const TextStyle(fontSize: 13, color: AppColors.text2), textAlign: TextAlign.center),
           const SizedBox(height: 12),
           CupertinoButton.filled(
             onPressed: () => _load(reset: true),
@@ -605,7 +629,7 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
           children: [
             const Icon(Icons.cloud_off_rounded, size: 36, color: AppColors.text3),
             const SizedBox(height: 10),
-            const Text('加载失败，请检查 MediaHub 服务', style: TextStyle(fontSize: 13, color: AppColors.text2)),
+            Text(_loadErrorMsg.isNotEmpty ? _loadErrorMsg : '加载失败（服务连接异常），请稍后重试', style: const TextStyle(fontSize: 13, color: AppColors.text2), textAlign: TextAlign.center),
             const SizedBox(height: 12),
             CupertinoButton.filled(
               onPressed: () => _load(reset: true),
@@ -618,7 +642,26 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
       );
     }
     if (_items.isEmpty) {
-      return const Center(child: Text('这个源暂时没有数据', style: TextStyle(fontSize: 13, color: AppColors.text3)));
+      final _emptyMsg = _listFetching || _listReason == 'fetching'
+          ? '正在从源站抓取…'
+          : (_listNotice.isNotEmpty ? _listNotice : '这个源暂时没有内容');
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(_emptyMsg,
+                style: const TextStyle(fontSize: 13, color: AppColors.text3), textAlign: TextAlign.center),
+            if (_listFetching || _listReason == 'fetching' || _listNotice.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              CupertinoButton(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                onPressed: () => _load(reset: true),
+                child: const Text('重试', style: TextStyle(fontSize: 13)),
+              ),
+            ],
+          ],
+        ),
+      );
     }
     if (s.isThreadLayout) {
       // v5.0: 帖子（98堂/海角/草榴等）改为 2 列网格，与图集/图文一致；列数读服务端下发配置。

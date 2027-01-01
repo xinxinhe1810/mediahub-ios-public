@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/local_dir.dart';
 import '../models/models.dart';
 import '../services/client_resolver.dart';
+import '../services/reason_text.dart';
 import '../services/route_ranker.dart';
 
 class MediaHubApi {
@@ -335,7 +336,13 @@ class MediaHubApi {
     final hasMore = data is Map
         ? (data['has_more'] == true || (data['has_more'] == null && items.isNotEmpty))
         : items.isNotEmpty;
-    return ListResult(items, hasMore);
+    final reason = data is Map ? '${data['reason'] ?? ''}'.trim() : '';
+    final notice = data is Map ? '${data['notice'] ?? ''}'.trim() : '';
+    return ListResult(items, hasMore,
+        reason: reason,
+        notice: notice,
+        fetching: data is Map && data['fetching'] == true,
+        retryable: data is Map && data['retryable'] == true);
   }
 
   Future<Set<int>> doneEps(String src, String vid, String title) async {
@@ -628,7 +635,13 @@ extension MediaHubGlobalApi on MediaHubApi {
         .where((e) => e.id.isNotEmpty)
         .toList();
     final more = data is Map ? (data['has_more'] == true || raw.length >= size) : raw.length >= size;
-    return ListResult(items, more);
+    final reason = data is Map ? '${data['reason'] ?? ''}'.trim() : '';
+    final notice = data is Map ? '${data['notice'] ?? ''}'.trim() : '';
+    return ListResult(items, more,
+        reason: reason,
+        notice: notice,
+        fetching: data is Map && data['fetching'] == true,
+        retryable: data is Map && data['retryable'] == true);
   }
 
   Future<ListResult> recFeed({int page = 1, int size = 20}) async {
@@ -718,6 +731,15 @@ class PlayInfo {
   final Map<String, String> headers;
   final String route; // direct | proxy | local
   const PlayInfo(this.url, this.headers, this.route);
+}
+
+/// 播放地址解析失败（带具体原因，供播放器展示，不再一律「线路解析失败」）。
+class PlayResolveException implements Exception {
+  final String reason;
+  final String notice;
+  const PlayResolveException(this.reason, this.notice);
+  @override
+  String toString() => 'PlayResolveException($reason): $notice';
 }
 
 extension MediaHubPlayInfoApi on MediaHubApi {
@@ -953,7 +975,7 @@ extension MediaHubPlayInfoApi on MediaHubApi {
         throw StateError('该源暂不支持客户端直连解析');
       }
     }
-    // 2. 回退 NAS 后端解析
+    // 2. 回退 NAS 后端解析：失败时按后端 reason 抛具体原因，不再静默糊成「线路解析失败」。
     try {
       final q = {
         'src': src,
@@ -965,7 +987,23 @@ extension MediaHubPlayInfoApi on MediaHubApi {
         if (forceDirect) 'force_direct': '1',
       };
       final p = q.entries.map((e) => '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}').join('&');
-      final d = await MediaHubApi.instance._getJson('/api/s/m3u8?$p', timeout: const Duration(seconds: 30));
+      final r = await http
+          .get(Uri.parse('${MediaHubApi._base}/api/s/m3u8?$p'), headers: MediaHubApi.extraHeaders)
+          .timeout(const Duration(seconds: 30));
+      dynamic d;
+      try {
+        d = jsonDecode(utf8.decode(r.bodyBytes));
+      } catch (_) {
+        d = null;
+      }
+      if (d is Map) {
+        final reason = '${d['reason'] ?? ''}'.trim();
+        if (reason.isNotEmpty) {
+          final notice = '${d['notice'] ?? ''}'.trim();
+          throw PlayResolveException(
+              reason, noticeForReason(reason, notice: notice, fallback: reasonNotice('upstream_error')));
+        }
+      }
       if (d is Map && d['url'] is String && '${d['url']}'.isNotEmpty) {
         var u = '${d['url']}';
         if (u.startsWith('/')) u = '${MediaHubApi.baseUrl.replaceAll(RegExp(r'/+$'), '')}$u';
@@ -981,7 +1019,18 @@ extension MediaHubPlayInfoApi on MediaHubApi {
         _put(key, info, now, ttlMs: dynamicTtl);
         return info;
       }
-    } catch (_) {}
+      // 旧后端/异常响应没有 reason 时保持原兜底（走代理 URL），避免破坏既有播放路径。
+    } on PlayResolveException {
+      rethrow;
+    } on TimeoutException {
+      throw PlayResolveException('timeout', reasonNotice('timeout'));
+    } catch (e) {
+      final s = '$e';
+      if (s.contains('SocketException') || s.contains('Connection') || s.contains('ENETUNREACH') ||
+          s.contains('Failed host lookup') || s.contains('Network is unreachable')) {
+        throw PlayResolveException('network', reasonNotice('network'));
+      }
+    }
     final fb = PlayInfo(MediaHubApi.playUrl(src, id, ep: ep), const {}, src == 'av' || src == 'local' ? 'local' : 'proxy');
     // 失败结果只缓存 30s，避免长时间锁死
     _put(key, fb, now, ttlMs: 30 * 1000);
