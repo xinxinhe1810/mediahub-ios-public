@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -40,6 +41,13 @@ class FeedView extends StatefulWidget {
 
   /// 测试注入：替换真实解码控制器。
   static MhVideoController Function(String url, Map<String, String> headers)? debugControllerFactory;
+
+  /// v5.9: 就绪播放时，视频按原始比例 contain 完整展示；留白用封面高斯虚化填充。
+  /// 虚化幅度适中（12）——能看出封面轮廓但不抢视频主体，叠加暗遮罩保文字可读。
+  static const double bgBlurSigma = 12;
+
+  /// v5.9: 未就绪/首次加载仍全屏 cover 封面，仅做极轻虚化（2），保持封面清晰。
+  static const double idleCoverBlurSigma = 2;
 
   /// 测试观测：当前存活/历史峰值的「下一条预加载」控制器数（同一时刻最多 1）。
   static int debugPreloadAlive = 0;
@@ -954,21 +962,46 @@ class _FeedSlideState extends State<_FeedSlide> {
           PrivacyBlur(
             sigma: 10,
             child: RouteImage(src: widget.srcKey, url: img, fit: BoxFit.cover, errorWidget: const SizedBox.shrink()),
-          )
-        else if (privacy)
-          const SizedBox.shrink()
-        else if (ready)
-          FittedBox(
-            fit: BoxFit.cover,
-            clipBehavior: Clip.hardEdge,
-            child: SizedBox(
-              width: c!.value.size.width > 0 ? c.value.size.width : 1280,
-              height: c.value.size.height > 0 ? c.value.size.height : 720,
-              child: c.buildVideo(),
+          ),
+        // v5.9: 视频就绪——封面做适度高斯虚化背景（无封面用深色底），视频 contain 居中不裁切。
+        if (!privacy && ready)
+          Positioned.fill(
+            child: img.isNotEmpty
+                ? ClipRect(
+                    child: ImageFiltered(
+                      key: const ValueKey('feed-video-bg'),
+                      imageFilter: ui.ImageFilter.blur(sigmaX: FeedView.bgBlurSigma, sigmaY: FeedView.bgBlurSigma),
+                      child: RouteImage(src: widget.srcKey, url: img, fit: BoxFit.cover, errorWidget: const SizedBox.shrink()),
+                    ),
+                  )
+                : const ColoredBox(color: Color(0xFF0A1412)),
+          ),
+        if (!privacy && ready)
+          const Positioned.fill(
+            child: IgnorePointer(child: ColoredBox(color: Color(0x66000000))),
+          ),
+        if (!privacy && ready)
+          Center(
+            child: FittedBox(
+              key: const ValueKey('feed-video-contain'),
+              fit: BoxFit.contain,
+              clipBehavior: Clip.none,
+              child: SizedBox(
+                width: c!.value.size.width > 0 ? c.value.size.width : 1280,
+                height: c.value.size.height > 0 ? c.value.size.height : 720,
+                child: c.buildVideo(),
+              ),
             ),
           )
-        else if (img.isNotEmpty)
-          RouteImage(src: widget.srcKey, url: img, fit: BoxFit.cover, errorWidget: const SizedBox.shrink()),
+        // v5.9: 未就绪/首次加载：全屏 cover 封面保持现状，仅极轻虚化（比播放态背景更清晰）。
+        else if (!privacy && img.isNotEmpty)
+          ClipRect(
+            child: ImageFiltered(
+              key: const ValueKey('feed-idle-bg'),
+              imageFilter: ui.ImageFilter.blur(sigmaX: FeedView.idleCoverBlurSigma, sigmaY: FeedView.idleCoverBlurSigma),
+              child: RouteImage(src: widget.srcKey, url: img, fit: BoxFit.cover, errorWidget: const SizedBox.shrink()),
+            ),
+          ),
         const DecoratedBox(
           decoration: BoxDecoration(
             gradient: LinearGradient(

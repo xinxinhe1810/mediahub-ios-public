@@ -50,6 +50,9 @@ class PlayerPage extends StatefulWidget {
 
   /// 测试注入：替换真实解码控制器 / 初始化过程（用于验证切集过渡、线路切换）。
   static MhVideoController Function(String url, Map<String, String> headers, String decodePref)? debugControllerFactory;
+  /// 测试观测：进度 ≥90% 触发的下一集预加载次数（v5.9）。
+  static int debugNearEndPreloads = 0;
+
   static Future<void> Function(MhVideoController ctrl)? debugInitializeHook;
   /// 测试注入：替换直连失败回落到代理时的 openUrl（验证 fallback 目标地址）。
   static Future<void> Function(MhVideoController ctrl, String url, Map<String, String> headers)? debugOpenUrlHook;
@@ -145,6 +148,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   bool _completed = false;
   bool _advanced = false; // 播放器是否已自动切到下一集
   int? _prefetchedEp;
+  // v5.9: 进度 ≥90% 时触发下一集预加载的集号（同一集只触发一次；切集/就绪后重置）
+  int? _nearEndPreloadedEp;
 
   // 手势状态
   String? _hud;
@@ -283,6 +288,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _switchingRoute = true;
       _epSwitching = true;
       _pendingEp = targetEp;
+      _nearEndPreloadedEp = null;
       _menuOpen = false;
       _completed = false;
       _advanced = false;
@@ -529,6 +535,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     });
     _awaitingStartHide = true;
     _lastPos = c.value.position;
+    _nearEndPreloadedEp = null;
     _syncProgressTicker();
     _prefetchNext(_curEp);
   }
@@ -566,6 +573,37 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           await LocalHlsProxy.instance.headProbe(info.url, info.headers);
         }
       } catch (_) {}
+    }());
+  }
+
+  /// v5.9: 当前集进度剩余不足 10%（已播 ≥90%）时后台预加载下一集播放信息/地址。
+  /// 同一集只触发一次；不打断当前播放、不自动切换；失败静默；最后一集/本地/无下一集不动作。
+  void _maybePreloadNextNearEnd({required Duration pos, required Duration dur}) {
+    if (!_ready || _switchingRoute || _error) return;
+    if (dur <= Duration.zero || pos <= Duration.zero) return;
+    if (pos.inMilliseconds * 10 < dur.inMilliseconds * 9) return;
+    if (widget.src.isEmpty || widget.id.isEmpty || widget.src == 'av') return;
+    if (_route == 'local') return;
+    if (_nearEndPreloadedEp == _curEp) return;
+    final idx = _curEpIndex;
+    if (idx < 0 || idx + 1 >= widget.episodes.length) return;
+    final next = widget.episodes[idx + 1];
+    final nextEp = _epNoAt(idx + 1);
+    if (next.directUrl.isNotEmpty && !next.directUrl.startsWith('http')) return;
+    _nearEndPreloadedEp = _curEp;
+    PlayerPage.debugNearEndPreloads++;
+    final manual = _manualPref;
+    unawaited(() async {
+      try {
+        final last = manual == null ? await LastRouteStore.get(widget.src) : null;
+        if (!mounted) return;
+        final info = await _infoForEpisode(next, nextEp, manual: manual, preferRoute: last?.route);
+        if (PlayerPage.debugControllerFactory == null && LocalHlsProxy.isHeadProbeCandidate(info.url)) {
+          await LocalHlsProxy.instance.headProbe(info.url, info.headers);
+        }
+      } catch (_) {
+        // 静默失败：不影响当前播放，切下一集时仍可正常加载
+      }
     }());
   }
 
@@ -758,7 +796,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Future<void> _seekTo(double ms) async {
     final d = _controller.value.duration.inMilliseconds;
     if (d <= 0) return;
-    await _controller.seekTo(Duration(milliseconds: ms.clamp(0, d).round()));
+    final target = ms.clamp(0, d).round();
+    await _controller.seekTo(Duration(milliseconds: target));
+    // v5.9: 用户拖动进度条到 ≥90% 也触发下一集预加载（一次性）
+    _maybePreloadNextNearEnd(pos: Duration(milliseconds: target), dur: _controller.value.duration);
   }
 
   Future<void> _skipBy(int seconds) async {
@@ -768,6 +809,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (target < Duration.zero) target = Duration.zero;
     if (target > d) target = d;
     await _controller.seekTo(target);
+    _maybePreloadNextNearEnd(pos: target, dur: d);
     _scheduleHide();
   }
 
@@ -777,6 +819,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final p = v.isPlaying;
     final pos = v.position;
     final t = pos.inMilliseconds / 1000.0;
+    // v5.9: 进度 ≥90%（剩余不足 10%）时后台预加载下一集（同一集一次，静默）
+    _maybePreloadNextNearEnd(pos: pos, dur: v.duration);
     // 播完检测：completed 流 或 进度到达片尾（容差 400ms）
     final ended = v.completed ||
         (v.duration.inMilliseconds > 3000 &&
@@ -1388,34 +1432,45 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                     ),
                             ),
             ),
-            // 切集过渡：旧集画面保留在下层，新集 ready 后覆盖层淡出
-            Positioned.fill(
+            // v5.9: 切集过渡改为局部小胶囊提示（绝不遮挡当前播放画面；旧集继续播到新集就绪再切换）
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: pad.bottom + (land ? 74 : 112),
               child: IgnorePointer(
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 200),
-                  child: _epSwitching
-                      ? Container(
-                          key: const ValueKey('player-ep-loading'),
-                          color: const Color(0x99050707),
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              _coverBackdrop(_coverForEpisode(_episodeAt(_pendingEp)), tint: const Color(0x99050707)),
-                              Center(
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const CupertinoActivityIndicator(radius: 16, color: Colors.white),
-                                    const SizedBox(height: 12),
-                                    Text('正在加载第 $_pendingEp 集…',
-                                        style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
-                                  ],
+                child: Center(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 180),
+                    child: _epSwitching
+                        ? Container(
+                            key: const ValueKey('player-ep-loading'),
+                            padding: const EdgeInsets.fromLTRB(6, 5, 12, 5),
+                            decoration: BoxDecoration(
+                              color: const Color(0xCC101219),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(color: const Color(0x33FFFFFF)),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(999),
+                                  child: SizedBox(
+                                    width: 26,
+                                    height: 26,
+                                    child: _epCoverThumb(_coverForEpisode(_episodeAt(_pendingEp))),
+                                  ),
                                 ),
-                              ),
-                            ],
-                          ),
-                        )
-                      : const SizedBox.shrink(key: ValueKey('player-ep-idle')),
+                                const SizedBox(width: 8),
+                                const CupertinoActivityIndicator(radius: 7, color: Colors.white70),
+                                const SizedBox(width: 6),
+                                Text('正在加载第 $_pendingEp 集…',
+                                    style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600)),
+                              ],
+                            ),
+                          )
+                        : const SizedBox.shrink(key: ValueKey('player-ep-idle')),
+                  ),
                 ),
               ),
             ),
@@ -1886,6 +1941,17 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           ),
         ),
       ],
+    );
+  }
+
+  /// v5.9: 切集局部提示里的目标集封面小缩略图（无封面退回深色底）。
+  Widget _epCoverThumb(String cover) {
+    final u = cover.trim().isEmpty ? '' : MediaHubApi.coverUrl(widget.src, {'cover': cover.trim(), 'id': widget.id});
+    if (u.isEmpty) return const ColoredBox(color: Color(0xFF1B2530));
+    return Image.network(
+      u,
+      fit: BoxFit.cover,
+      errorBuilder: (_, __, ___) => const ColoredBox(color: Color(0xFF1B2530)),
     );
   }
 

@@ -1169,7 +1169,13 @@ class _DetailPageState extends State<DetailPage> {
       return;
     }
     final all = _allDlEps(d);
-    if (all.isEmpty) return;
+    if (all.isEmpty) {
+      // 纯图集（无 eps、不可播）：后端 /api/s/download 支持图集任务（eps 为空）。
+      if (d.imgs.isNotEmpty && d.eps.isEmpty && !d.playable) {
+        await _downloadGallery(d);
+      }
+      return;
+    }
     // 已下载的集不再参与下载：只处理未下载集；全部已下载时主按钮已是「已下载」不可点。
     final undownloaded = all.where((e) => !_doneEps.contains(_epOf(e))).toList();
     if (undownloaded.isEmpty) return;
@@ -1275,6 +1281,24 @@ class _DetailPageState extends State<DetailPage> {
       ),
     );
     if (ok != null && ok.isNotEmpty) await _downloadPicks(ok);
+  }
+
+  /// 纯图集下载：eps 传空数组，后端按图集任务入队；成功/失败均给出提示。
+  Future<void> _downloadGallery(MediaDetail d) async {
+    setState(() => _dlBusy = true);
+    try {
+      final r = await MediaHubApi.instance.sDownloadGallery(src: widget.source.key, id: _vid, title: d.title);
+      if (r['ok'] != true) {
+        final msg = '${r['msg'] ?? r['error'] ?? ''}'.trim();
+        _toast(msg.isNotEmpty ? msg : '加入下载队列失败');
+        return;
+      }
+      _toast('已加入下载队列');
+    } catch (e) {
+      _toast('下载失败：$e');
+    } finally {
+      if (mounted) setState(() => _dlBusy = false);
+    }
   }
 
   Future<void> _downloadPicks(List<Map<String, dynamic>> eps) async {

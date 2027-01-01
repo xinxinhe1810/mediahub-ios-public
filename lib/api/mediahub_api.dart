@@ -1584,9 +1584,14 @@ extension MediaHubHistoryApi on MediaHubApi {
 }
 
 extension MediaHubDownloadSubApi on MediaHubApi {
-  Future<void> sDownload({required String src, required String id, required String title, required List<Map<String, dynamic>> eps}) async {
-    await postJson('/api/s/download', {'src': src, 'id': id, 'title': title, 'eps': eps});
+  Future<Map<String, dynamic>> sDownload({required String src, required String id, required String title, required List<Map<String, dynamic>> eps}) async {
+    final r = await postJson('/api/s/download', {'src': src, 'id': id, 'title': title, 'eps': eps});
+    return r is Map ? r.cast<String, dynamic>() : <String, dynamic>{};
   }
+
+  /// 纯图集下载入队：eps 传空数组，后端按图集任务跑并返回 ok + job id。
+  Future<Map<String, dynamic>> sDownloadGallery({required String src, required String id, required String title}) =>
+      sDownload(src: src, id: id, title: title, eps: const []);
 
   /// 直链视频下载（草榴内嵌 mp4 等无插件下载能力的源）→ /api/s/dl_url。
   Future<Map<String, dynamic>> sDownloadUrl({required String url, String title = '', String name = ''}) async {

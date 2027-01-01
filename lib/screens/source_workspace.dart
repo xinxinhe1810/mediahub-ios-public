@@ -455,6 +455,7 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
     for (final a in acts) {
       if (items.length >= 5) break;
       items.add(_bottomItem(
+        key: ValueKey('source-bottom-action-$a'),
         icon: iconMap[a] ?? Icons.circle_outlined,
         label: a,
         selected: false,
@@ -537,18 +538,10 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
       return;
     }
     if (a == '下载') {
-      _showSnack('该源下载请在详情页操作');
+      // 底部「下载」进入下载记录页（与 我的/更多 → 下载记录 同一页面，不另建副本）。
+      Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const JobsPage()));
       return;
     }
-  }
-
-  void _showSnack(String msg) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(msg, style: const TextStyle(fontSize: 12)),
-      behavior: SnackBarBehavior.floating,
-      backgroundColor: const Color(0xF012201C),
-      duration: const Duration(milliseconds: 1400),
-    ));
   }
 }
 
