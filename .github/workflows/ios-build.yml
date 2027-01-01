@@ -60,6 +60,8 @@ jobs:
           retention-days: 30
 
   ios-simulator-test:
+    # 先出包再跑模拟器测试：macOS runner 紧张时避免测试占着 runner 让 build 排队
+    needs: ios-build
     runs-on: macos-latest
     timeout-minutes: 50
     steps:
