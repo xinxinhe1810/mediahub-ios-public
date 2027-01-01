@@ -240,11 +240,17 @@ void main() {
   });
 
   Future<void> settle(WidgetTester tester, {int seconds = 20}) async {
-    await tester.pumpAndSettle(
-      const Duration(milliseconds: 100),
-      EnginePhase.sendSemanticsUpdate,
-      Duration(seconds: seconds),
-    );
+    try {
+      await tester.pumpAndSettle(
+        const Duration(milliseconds: 100),
+        EnginePhase.sendSemanticsUpdate,
+        Duration(seconds: seconds),
+      );
+    } catch (_) {
+      // 列表页相邻分类预取时可能有一直转的 loading 指示，pumpAndSettle 等不到静止；
+      // 这里退回固定时长 pump，足够 mock 响应渲染即可（冒烟断言仍照常执行）。
+      await tester.pump(const Duration(seconds: 1));
+    }
   }
 
   testWidgets('全局 5 Tab、聚合页、我的页和隐私按钮冒烟', (tester) async {
