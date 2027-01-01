@@ -18,6 +18,7 @@ import 'package:mediahub_app/screens/player_page.dart';
 import 'package:mediahub_app/screens/search_page.dart';
 import 'package:mediahub_app/screens/source_workspace.dart';
 import 'package:mediahub_app/state/privacy.dart';
+import 'package:mediahub_app/widgets/feed_view.dart';
 import 'package:mediahub_app/widgets/media_card.dart';
 import 'package:mediahub_app/widgets/privacy_eye.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -301,7 +302,7 @@ void main() {
     await tester.tap(find.descendant(of: sheet, matching: find.text('糖心')).last);
     await settle(tester);
     expect(find.byType(SourceWorkspace), findsOneWidget, reason: '选择来源后进入单源工作区');
-    expect(find.byType(DyFeedPage), findsOneWidget, reason: '视频源推荐 tab 是竖向推荐流');
+    expect(find.byType(FeedView), findsOneWidget, reason: '视频源推荐 tab 是复用全站的竖向推荐流');
     expect(find.text('Mock 源视频'), findsWidgets);
 
     // 底部 推荐 / 列表 切换
@@ -309,7 +310,7 @@ void main() {
     expect(find.byKey(const ValueKey('source-bottom-tab-list')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('source-bottom-tab-list')));
     await settle(tester);
-    expect(find.byType(DyFeedPage), findsNothing, reason: '列表模式不再渲染视频流');
+    expect(find.byType(FeedView), findsNothing, reason: '列表模式不再渲染视频流');
     final gridFinder = find.descendant(of: find.byType(SourceWorkspace), matching: find.byType(GridView));
     expect(gridFinder, findsWidgets);
     final grid = tester.widget<GridView>(gridFinder.first);
