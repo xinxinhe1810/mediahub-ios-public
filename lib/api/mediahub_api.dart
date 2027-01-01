@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/local_dir.dart';
 import '../models/models.dart';
@@ -570,23 +572,148 @@ extension MediaHubPlayInfoApi on MediaHubApi {
   static const int _ttlMs = 8 * 60 * 1000;
   static const int _maxEntries = 64;
 
+  /// 磁盘缓存：命中后秒开并后台刷新，重启 App 仍可用。
+  /// TTL 可配（默认 15 分钟）；dy 链接寿命短，磁盘只用短 TTL。
+  static int diskTtlMs = 15 * 60 * 1000;
+  static int dyDiskTtlMs = 60 * 1000;
+  static const String _prefKey = 'mh_playinfo_disk_v1';
+  static SharedPreferences? _prefs;
+  static bool _diskLoaded = false;
+  static Future<void>? _saving;
+  static int _clearGen = 0;
+  // key -> {url, headers, route, exp}
+  static final Map<String, Map<String, dynamic>> _disk = {};
+
   static void clearCache() {
     _cache.clear();
     _inFlight.clear();
+    _disk.clear();
+    _diskLoaded = false;
+    _prefs = null;
+    _saving = null;
+    final gen = ++_clearGen;
+    // 清磁盘为 best-effort：若期间已有新数据写入（gen 变化）则不删，避免清掉新缓存。
+    unawaited(() async {
+      try {
+        final sp = await SharedPreferences.getInstance();
+        if (gen == _clearGen && _cache.isEmpty && _disk.isEmpty && _saving == null) {
+          await sp.remove(_prefKey);
+        }
+      } catch (_) {}
+    }());
   }
+
+  /// 仅清内存（模拟 App 重启：磁盘内容保留，下次 ensureLoaded 重新读盘；测试用）。
+  static void clearMemoryCache() {
+    _cache.clear();
+    _inFlight.clear();
+    _disk.clear();
+    _diskLoaded = false;
+    _prefs = null;
+  }
+
+  /// 等待最后一次落盘完成（测试/退出前用；正常播放不等待）。
+  static Future<void> flushPendingWrites() async {
+    final s = _saving;
+    if (s != null) {
+      try { await s; } catch (_) {}
+    }
+  }
+
+  /// App 启动时调用一次：把磁盘缓存读入内存（之后 playInfo 可同步命中）。
+  static Future<void> ensureLoaded() => _ensureDiskLoaded();
+
+  static Future<void> _ensureDiskLoaded() async {
+    if (_diskLoaded) return;
+    _diskLoaded = true;
+    final gen = _clearGen;
+    try {
+      final sp = await SharedPreferences.getInstance();
+      if (gen != _clearGen) return;
+      _prefs = sp;
+      final raw = sp.getString(_prefKey);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            if (v is Map && !_disk.containsKey('$k')) {
+              _disk['$k'] = v.cast<String, dynamic>();
+            }
+          });
+        }
+      }
+    } catch (_) {
+      // 读盘失败不影响播放
+    }
+  }
+
+  static PlayInfo? _diskHit(String key, int now) {
+    final m = _disk[key];
+    if (m == null) return null;
+    final url = '${m['url'] ?? ''}';
+    final exp = int.tryParse('${m['exp'] ?? 0}') ?? 0;
+    if (url.isEmpty || exp <= now) {
+      _disk.remove(key);
+      return null;
+    }
+    final hd = <String, String>{};
+    if (m['headers'] is Map) {
+      (m['headers'] as Map).forEach((k, v) => hd['$k'] = '$v');
+    }
+    return PlayInfo(url, hd, '${m['route'] ?? 'proxy'}');
+  }
+
+  static Future<void> _persist() async {
+    try {
+      final sp = _prefs ?? await SharedPreferences.getInstance();
+      _prefs = sp;
+      await sp.setString(_prefKey, jsonEncode(_disk));
+    } catch (_) {
+      // 写盘失败静默忽略，播放不受影响
+    }
+  }
+
+  static int _diskTtlFor(String src) => src == 'dy' ? dyDiskTtlMs : diskTtlMs;
 
   /// 播放地址解析（v4.2）：
   /// 1. 同键并发去重（in-flight dedup），预热/详情/播放器不重复发请求；
   /// 2. 非代理且非本地源优先尝试客户端声明式直连解析（减轻 NAS 负载），失败无感回退 NAS；
-  /// 3. 缓存有效期跟随服务端 expires_at（留 15s 余量）或规则 ttlSec。
-  Future<PlayInfo> playInfo(String src, String id, {int ep = 1, String? epid, bool forceProxy = false, bool forceDirect = false, bool forceClient = false}) {
+  /// 3. 缓存有效期跟随服务端 expires_at（留 15s 余量）或规则 ttlSec；
+  /// 4. v4.8: 内存未命中时读磁盘缓存，命中立即返回并后台静默刷新。
+  Future<PlayInfo> playInfo(String src, String id, {int ep = 1, String? epid, bool forceProxy = false, bool forceDirect = false, bool forceClient = false}) async {
     final key = '$src|$id|$ep|${epid ?? ''}|${forceProxy ? 1 : 0}|${forceDirect ? 1 : 0}|${forceClient ? 1 : 0}';
     final now = DateTime.now().millisecondsSinceEpoch;
     final hit = _cache[key];
     if (hit != null && now < hit.exp) {
       _cache.remove(key);
       _cache[key] = hit; // LRU 触达
-      return Future.value(hit.info);
+      return hit.info;
+    }
+    if (!_diskLoaded) {
+      // 启动时 main() 已 ensureLoaded；此处兜底异步加载，不阻塞首帧/播放。
+      unawaited(_ensureDiskLoaded());
+    }
+    final mem = _cache[key];
+    if (mem != null && now < mem.exp) {
+      _cache.remove(key);
+      _cache[key] = mem;
+      return mem.info;
+    }
+    final diskInfo = _diskHit(key, now);
+    if (diskInfo != null) {
+      final dExp = int.tryParse('${_disk[key]?['exp'] ?? 0}') ?? now;
+      _cache.remove(key);
+      _cache[key] = (info: diskInfo, exp: dExp);
+      while (_cache.length > _maxEntries) {
+        _cache.remove(_cache.keys.first);
+      }
+      // 命中磁盘：先秒开，再后台刷新（不阻塞 UI，失败静默保留旧值）
+      unawaited(() async {
+        try {
+          await _resolvePlayInfo(key, src, id, ep: ep, epid: epid, forceProxy: forceProxy, forceDirect: forceDirect, forceClient: forceClient);
+        } catch (_) {}
+      }());
+      return diskInfo;
     }
     final pending = _inFlight[key];
     if (pending != null) return pending;
@@ -617,6 +744,9 @@ extension MediaHubPlayInfoApi on MediaHubApi {
     );
     // 1. 按当前网络（LAN vs Tailscale/IPv6 WAN）动态排序：端侧排在前面时先客户端直连解析；
     //    手动选择「客户端直连」时强制只走端侧解析，不支持就报错让调用方回退。
+    if (forceClient && !ClientResolver.instance.supports(src)) {
+      throw StateError('该源不支持客户端直连解析');
+    }
     final tryClient = forceClient || (!forceProxy && ranked.contains(MediaLoadPath.client) && ranked.indexOf(MediaLoadPath.client) <= ranked.indexOf(MediaLoadPath.direct));
     if (tryClient) {
       await ClientResolver.instance.ensureLoaded(() async {
@@ -671,10 +801,30 @@ extension MediaHubPlayInfoApi on MediaHubApi {
   }
 
   void _put(String key, PlayInfo info, int now, {int? ttlMs}) {
+    final ttl = ttlMs ?? _ttlMs;
     _cache.remove(key);
-    _cache[key] = (info: info, exp: now + (ttlMs ?? _ttlMs));
+    _cache[key] = (info: info, exp: now + ttl);
     while (_cache.length > _maxEntries) {
       _cache.remove(_cache.keys.first);
+    }
+    // 落盘：TTL 取内存 TTL 与磁盘 TTL 的较小值（dy 短 TTL），写盘异常不影响播放。
+    try {
+      final src = key.split('|').first;
+      final diskExp = now + (ttl < _diskTtlFor(src) ? ttl : _diskTtlFor(src));
+      _disk.remove(key);
+      _disk[key] = {
+        'url': info.url,
+        'headers': info.headers,
+        'route': info.route,
+        'exp': diskExp,
+      };
+      while (_disk.length > _maxEntries) {
+        _disk.remove(_disk.keys.first);
+      }
+      _saving = _persist();
+      unawaited(_saving);
+    } catch (_) {
+      // 写盘失败不影响播放
     }
   }
 }

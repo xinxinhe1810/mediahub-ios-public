@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'api/mediahub_api.dart';
 import 'player/local_hls_proxy.dart';
 import 'screens/home_shell.dart';
 import 'services/network_probe.dart';
@@ -16,7 +17,7 @@ Future<void> main() async {
   PaintingBinding.instance.imageCache.maximumSizeBytes = 220 << 20;
   PaintingBinding.instance.imageCache.maximumSize = 300;
   // 两个 prefs 并行读取；MediaKit 延迟到首次播放前初始化
-  await Future.wait([ServerConfig.load(), Privacy.load(), PlaybackSettings.load()]);
+  await Future.wait([ServerConfig.load(), Privacy.load(), PlaybackSettings.load(), MediaHubPlayInfoApi.ensureLoaded()]);
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
     statusBarIconBrightness: Brightness.light,

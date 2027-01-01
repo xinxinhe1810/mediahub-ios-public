@@ -107,6 +107,9 @@ class ClientResolver {
     _loaded = true;
   }
 
+  /// 该源是否有可用的客户端直连规则（没有就不能手选「客户端直连」）。
+  bool supports(String src) => _rules.containsKey(src);
+
   Future<void> ensureLoaded(Future<Map<String, dynamic>?> Function() fetcher) async {
     if (_loaded) return;
     _loading ??= () async {

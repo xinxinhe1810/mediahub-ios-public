@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mediahub_app/api/mediahub_api.dart';
 import 'package:mediahub_app/data/sources.dart';
 import 'package:mediahub_app/models/models.dart';
+import 'package:mediahub_app/services/client_resolver.dart';
 import 'package:mediahub_app/player/mh_video.dart';
 import 'package:mediahub_app/screens/agg_list_page.dart';
 import 'package:mediahub_app/screens/detail_page.dart';
@@ -241,6 +242,19 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final client = _playClient(route: 'direct');
+      ClientResolver.instance.loadRulesFromJson({
+        'rules': [
+          {
+            'source': 'tx',
+            'enabled': true,
+            'allowedHosts': ['cdn.test'],
+            'play': {
+              'urlTemplate': 'https://cdn.test/v_{id}.m3u8',
+              'extract': {'type': 'json_path', 'expr': 'url'},
+            },
+          }
+        ]
+      });
       PlayerPage.debugControllerFactory = (_, __, ___) => _fakeCtrl();
       PlayerPage.debugInitializeHook = (_) async {};
 

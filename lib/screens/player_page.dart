@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +9,7 @@ import '../player/mh_video.dart';
 import '../services/playback_resume.dart';
 
 import '../api/mediahub_api.dart';
+import '../services/client_resolver.dart';
 import '../models/models.dart';
 import '../services/playback_settings.dart';
 import '../services/route_prefs.dart';
@@ -28,6 +30,10 @@ class PlayerPage extends StatefulWidget {
   final String src;
   final String id;
   final String epid;
+  /// 详情页当前选中的线路 id（与 epid 区分：epid 兼容旧调用方，lineId 用于逐集推导播放标识）。
+  final String lineId;
+  /// 详情页/图集封面：首次解析/缓冲与切集加载态做封面兜底（模糊+遮罩+小转圈）。
+  final String cover;
   final Map<String, String> headers;
   final String route;
   final Duration initialPosition;
@@ -49,6 +55,8 @@ class PlayerPage extends StatefulWidget {
     this.src = '',
     this.id = '',
     this.epid = '',
+    this.lineId = '',
+    this.cover = '',
     this.headers = const {},
     this.route = 'proxy',
     this.initialPosition = Duration.zero,
@@ -153,6 +161,35 @@ class _PlayerPageState extends State<PlayerPage> {
 
   bool get _isManualRoute => _route == 'direct' || _route == 'proxy' || _route == 'client';
 
+  /// 与详情页一致：线路 id 优先（lineId，兼容旧调用方的 epid 语义）→ 单集 epid → 单集 id。
+  String get _lineId => widget.lineId.isNotEmpty ? widget.lineId : widget.epid;
+
+  Episode? _episodeAt(int ep) {
+    for (var i = 0; i < widget.episodes.length; i++) {
+      final e = widget.episodes[i];
+      final no = e.ep > 0 ? e.ep : i + 1;
+      if (no == ep) return e;
+    }
+    return null;
+  }
+
+  String _epidForEpisode(Episode? ep, int epNo) {
+    final found = ep ?? _episodeAt(epNo);
+    if (found == null) return _lineId;
+    return found.playEpid(lineId: _lineId, pageId: widget.id);
+  }
+
+  String? _epidOrNull(Episode? ep, int epNo) {
+    final v = _epidForEpisode(ep, epNo);
+    return v.isEmpty ? null : v;
+  }
+
+  String _coverForEpisode(Episode? ep) {
+    final c = ep?.cover ?? '';
+    if (c.trim().isNotEmpty) return c.trim();
+    return widget.cover;
+  }
+
   /// 按手动线路偏好调用 playInfo（direct=直连CDN / client=客户端直连 / proxy=NAS 代理）。
   Future<PlayInfo> _playInfoFor({required int ep, String? epid, required String? manual}) =>
       MediaHubApi.instance.playInfo(widget.src, widget.id,
@@ -218,7 +255,7 @@ class _PlayerPageState extends State<PlayerPage> {
     try {
       final manual = _manualPref ?? await RoutePrefs.manualVideo(widget.src);
       // 走 playInfo 预热缓存（_prefetchNext 已提前解析并 HEAD 预热）；命中时不回源
-      final info = await _playInfoFor(ep: targetEp, epid: ep.id.isEmpty ? null : ep.id, manual: manual);
+      final info = await _playInfoFor(ep: targetEp, epid: _epidOrNull(ep, targetEp), manual: manual);
       final savedSec = await PlaybackResume.load(widget.src, widget.id, ep: targetEp);
       nextCtrl = _makeController(info.url, info.headers);
       await _initController(nextCtrl);
@@ -372,13 +409,12 @@ class _PlayerPageState extends State<PlayerPage> {
     final nextEp = _epNoAt(idx + 1);
     if (_prefetchedEp == nextEp) return;
     _prefetchedEp = nextEp;
-    final lineId = widget.episodes[idx + 1].id;
     final manual = _manualPref;
     unawaited(() async {
       try {
         final info = await MediaHubApi.instance.playInfo(widget.src, widget.id,
             ep: nextEp,
-            epid: lineId.isEmpty ? null : lineId,
+            epid: _epidOrNull(widget.episodes[idx + 1], nextEp),
             forceProxy: manual == 'proxy',
             forceDirect: manual == 'direct',
             forceClient: manual == 'client');
@@ -422,7 +458,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _manualPref = manual;
       final info = await MediaHubApi.instance.playInfo(widget.src, widget.id,
           ep: _curEp,
-          epid: widget.epid.isEmpty ? null : widget.epid,
+          epid: _epidOrNull(_episodeAt(_curEp), _curEp),
           forceProxy: manual == 'proxy',
           forceDirect: manual == 'direct',
           forceClient: manual == 'client');
@@ -549,7 +585,7 @@ class _PlayerPageState extends State<PlayerPage> {
         return;
       }
       final info = await MediaHubApi.instance.playInfo(widget.src, widget.id,
-          ep: _curEp, epid: widget.epid.isEmpty ? null : widget.epid,
+          ep: _curEp, epid: _epidOrNull(_episodeAt(_curEp), _curEp),
           forceProxy: target == 'proxy', forceDirect: target == 'direct', forceClient: target == 'client');
       _url = info.url;
       _headers = info.headers;
@@ -948,7 +984,8 @@ class _PlayerPageState extends State<PlayerPage> {
             ),
             _routeOptionRow(ctx, value: 'auto', label: '自动（推荐）', desc: '按当前网络自动选择最优线路', selected: current == null),
             _routeOptionRow(ctx, value: 'direct', label: '直连 CDN', desc: '手机直接连 CDN，不占 NAS 带宽', selected: current == 'direct'),
-            _routeOptionRow(ctx, value: 'client', label: '客户端直连', desc: '在手机上按规则解析出 CDN 直链，不经过 NAS 解析', selected: current == 'client'),
+            if (ClientResolver.instance.supports(widget.src))
+              _routeOptionRow(ctx, value: 'client', label: '客户端直连', desc: '在手机上按规则解析出 CDN 直链，不经过 NAS 解析', selected: current == 'client'),
             _routeOptionRow(ctx, value: 'proxy', label: 'NAS 代理', desc: '经 NAS 代理转发，兼容性最好', selected: current == 'proxy'),
             const SizedBox(height: 8),
           ],
@@ -999,7 +1036,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _manualPref = target;
       final info = await MediaHubApi.instance.playInfo(widget.src, widget.id,
           ep: _curEp,
-          epid: widget.epid.isEmpty ? null : widget.epid,
+          epid: _epidOrNull(_episodeAt(_curEp), _curEp),
           forceProxy: target == 'proxy',
           forceDirect: target == 'direct',
           forceClient: target == 'client');
@@ -1124,14 +1161,21 @@ class _PlayerPageState extends State<PlayerPage> {
                       ? Container(
                           key: const ValueKey('player-ep-loading'),
                           color: const Color(0x99050707),
-                          alignment: Alignment.center,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
+                          child: Stack(
+                            fit: StackFit.expand,
                             children: [
-                              const CupertinoActivityIndicator(radius: 16, color: Colors.white),
-                              const SizedBox(height: 12),
-                              Text('正在加载第 $_pendingEp 集…',
-                                  style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
+                              _coverBackdrop(_coverForEpisode(_episodeAt(_pendingEp)), tint: const Color(0x99050707)),
+                              Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const CupertinoActivityIndicator(radius: 16, color: Colors.white),
+                                    const SizedBox(height: 12),
+                                    Text('正在加载第 $_pendingEp 集…',
+                                        style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
+                                  ],
+                                ),
+                              ),
                             ],
                           ),
                         )
@@ -1579,44 +1623,56 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  Widget _loadingSkeleton() {
-    return Container(
-      key: const ValueKey('player-resolving'),
-      width: 320,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          AspectRatio(
-            aspectRatio: 16 / 9,
-            child: Container(
-              decoration: BoxDecoration(
-                color: const Color(0xFF101218),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: const Color(0x1FFFFFFF)),
-              ),
-              alignment: Alignment.center,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const CupertinoActivityIndicator(radius: 15, color: Colors.white70),
-                  const SizedBox(height: 10),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Text(
-                      _displayTitle.isEmpty ? '正在加载' : _displayTitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+  /// 加载/缓冲态封面兜底：模糊封面 + 半透明遮罩；无封面时退回深色底。
+  Widget _coverBackdrop(String cover, {required Color tint}) {
+    final u = cover.trim().isEmpty ? '' : MediaHubApi.imageUrl(cover.trim());
+    if (u.isEmpty) {
+      return ColoredBox(color: tint);
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        ImageFiltered(
+          imageFilter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: Image.network(
+            u,
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => const ColoredBox(color: Color(0xFF08090D)),
           ),
-          const SizedBox(height: 10),
-          const Text('正在解析播放线路…', style: TextStyle(color: Colors.white38, fontSize: 11)),
-        ],
-      ),
+        ),
+        ColoredBox(color: tint),
+      ],
+    );
+  }
+
+  Widget _loadingSkeleton() {
+    final cover = _coverForEpisode(_episodeAt(_curEp));
+    return Stack(
+      key: const ValueKey('player-resolving'),
+      fit: StackFit.expand,
+      children: [
+        _coverBackdrop(cover, tint: const Color(0x99050707)),
+        Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CupertinoActivityIndicator(radius: 14, color: Colors.white70),
+              const SizedBox(height: 10),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 32),
+                child: Text(
+                  _displayTitle.isEmpty ? '正在加载' : _displayTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text('正在解析播放线路…', style: TextStyle(color: Colors.white38, fontSize: 11)),
+            ],
+          ),
+        ),
+      ],
     );
   }
 

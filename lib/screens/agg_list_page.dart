@@ -17,7 +17,9 @@ class AggListPage extends StatefulWidget {
   final String kind; // videos | images | posts
   final VoidCallback? onOpenSources;
   final VoidCallback? onSearch;
-  const AggListPage({super.key, required this.kind, this.onOpenSources, this.onSearch});
+  const AggListPage({super.key, required this.kind, this.onOpenSources, this.onSearch, this.onSwipe});
+  /// 左右滑动切换相邻聚合 tab（-1 上一个 / +1 下一个）。
+  final ValueChanged<int>? onSwipe;
 
   @override
   State<AggListPage> createState() => _AggListPageState();
@@ -281,7 +283,7 @@ class _AggListPageState extends State<AggListPage> {
     final srcs = <String>[];
     for (final it in _items) { if (it.src.isNotEmpty && !srcs.contains(it.src)) srcs.add(it.src); }
     final shown = _srcFilter == null ? _items : _items.where((it) => it.src == _srcFilter).toList();
-    return Scaffold(
+    final body = Scaffold(
       backgroundColor: AppColors.bg,
       body: SafeArea(
         bottom: false,
@@ -503,6 +505,15 @@ class _AggListPageState extends State<AggListPage> {
           ],
         ),
       ),
+    );
+    if (widget.onSwipe == null) return body;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onHorizontalDragEnd: (d) {
+        final v = d.primaryVelocity ?? 0;
+        if (v.abs() > 220) widget.onSwipe!(v < 0 ? 1 : -1);
+      },
+      child: body,
     );
   }
 }

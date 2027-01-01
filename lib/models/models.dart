@@ -133,12 +133,31 @@ class Episode {
   final String id;
   final int ep;
   final String title;
-  const Episode({required this.id, required this.ep, required this.title});
+  /// 源站/线路给出的单集播放标识（如 cpt 的视频 uuid、图集 media 的 epid）。
+  final String epid;
+  /// 单集封面（如 cos 的 poster），无则回退到详情页封面。
+  final String cover;
+  const Episode({required this.id, required this.ep, required this.title, this.epid = '', this.cover = ''});
   factory Episode.fromJson(Map<String, dynamic> j) => Episode(
         id: '${j['id'] ?? j['ep'] ?? ''}',
         ep: int.tryParse('${j['ep'] ?? 0}') ?? 0,
         title: '${j['title'] ?? ''}',
+        epid: '${j['epid'] ?? j['ep_id'] ?? ''}'.trim(),
+        cover: '${j['cover'] ?? j['poster'] ?? ''}'.trim(),
       );
+
+  /// 单集播放标识的统一推导规则（详情页与 PlayerPage 切集共用）：
+  /// 1. 手动线路/线路 id 优先（与服务端 lines 语义一致）；
+  /// 2. 单集自带 epid（如 cpt 视频 uuid / 图集 media.epid）；
+  /// 3. 兼容旧接口把单集 id 直接当 epid 的源（排除与页面 id 相同的占位值与纯集号）；
+  /// 返回空串表示不带 epid（让服务端按 ep 序号解析）。
+  String playEpid({String lineId = '', String pageId = ''}) {
+    if (lineId.trim().isNotEmpty) return lineId.trim();
+    if (epid.trim().isNotEmpty) return epid.trim();
+    final i = id.trim();
+    if (i.isEmpty || i == pageId || i == '$ep') return '';
+    return i;
+  }
 }
 
 class MediaDetail {
@@ -165,6 +184,18 @@ class MediaDetail {
   final String studio;
   final String cls;
 
+  /// 不可看状态（与 Web Detail.vue 对齐）：
+  /// locked 可能为 true 或 'login'/'vip'/'pay'，lockedKind 保存字符串形态（true 时为 'true'）。
+  final bool locked;
+  final String lockedKind;
+  final String lockedReason;
+  final bool offline;
+  final String offlineReason;
+  final bool transient;
+  final String notice;
+  final String unplayableReason;
+  final bool paid;
+
   const MediaDetail({
     required this.id,
     required this.title,
@@ -185,7 +216,55 @@ class MediaDetail {
     this.actor = '',
     this.studio = '',
     this.cls = '',
+    this.locked = false,
+    this.lockedKind = '',
+    this.lockedReason = '',
+    this.offline = false,
+    this.offlineReason = '',
+    this.transient = false,
+    this.notice = '',
+    this.unplayableReason = '',
+    this.paid = false,
   });
+
+  static bool _truthy(dynamic v) {
+    if (v == true) return true;
+    if (v is num) return v != 0;
+    if (v is String) {
+      final s = v.trim().toLowerCase();
+      return s.isNotEmpty && s != 'false' && s != '0';
+    }
+    return false;
+  }
+
+  /// 付费/锁标记（与 Web paidVideo 一致）。
+  bool get paidVideo => paid || locked || unplayableReason == '付费视频';
+
+  /// 锁标记文案（locked_reason 优先）。
+  String get lockedLabel {
+    if (lockedReason.trim().isNotEmpty) return lockedReason.trim();
+    switch (lockedKind.toLowerCase()) {
+      case 'login':
+        return '源站需登录后查看';
+      case 'vip':
+        return '需 VIP 查看';
+      case 'pay':
+        return '付费解锁后可查看';
+      default:
+        return '付费视频 · 不可播';
+    }
+  }
+
+  /// 提示条文案：notice 优先，否则按 offline / transient 兜底；无提示返回空串。
+  String get noticeText {
+    if (notice.trim().isNotEmpty) return notice.trim();
+    if (offline) return '源站已下架，无法播放';
+    if (transient) return '源站暂时无法访问，请稍后再试';
+    return '';
+  }
+
+  /// 是否处于不可播/不可看状态（此态不预热、不显示预加载 tag、点播放只 toast）。
+  bool get blocked => offline || transient || paidVideo;
 
   factory MediaDetail.fromJson(Map<String, dynamic> j) {
     final tags = <String>[];
@@ -198,6 +277,34 @@ class MediaDetail {
     if (j['eps'] is List) {
       for (final e in (j['eps'] as List)) {
         if (e is Map) eps.add(Episode.fromJson(e.cast<String, dynamic>()));
+      }
+    }
+    // 图集类详情：多个视频放在 media（kind=='video'）里，接口 eps 为空或只有 1 条时，
+    // 把每个 video 当作一集（ep 1..N），详情页与 PlayerPage 都能切。
+    final mediaVideos = <Map<String, dynamic>>[];
+    if (j['media'] is List) {
+      for (final m in (j['media'] as List)) {
+        if (m is Map && '${m['kind'] ?? ''}' == 'video') {
+          mediaVideos.add(m.cast<String, dynamic>());
+        }
+      }
+    }
+    if (mediaVideos.isNotEmpty && (eps.isEmpty || (eps.length == 1 && mediaVideos.length > 1))) {
+      eps.clear();
+      for (var i = 0; i < mediaVideos.length; i++) {
+        final m = mediaVideos[i];
+        final title = '${m['title'] ?? m['name'] ?? m['link_title'] ?? ''}'.trim();
+        final epidRaw = '${m['epid'] ?? m['vid'] ?? m['id'] ?? ''}'.trim();
+        final url = '${m['url'] ?? ''}'.trim();
+        final epId = epidRaw.isNotEmpty ? epidRaw : (url.isNotEmpty ? url : '${i + 1}');
+        final cover = '${m['cover'] ?? m['poster'] ?? m['thumb'] ?? ''}'.trim();
+        eps.add(Episode(
+          id: epId,
+          ep: i + 1,
+          title: title.isNotEmpty ? title : '视频 ${i + 1}',
+          epid: epidRaw.isNotEmpty ? epidRaw : url,
+          cover: cover,
+        ));
       }
     }
     final rel = <MediaItem>[];
@@ -258,6 +365,15 @@ class MediaDetail {
       actor: '${j['actor'] ?? ''}'.trim(),
       studio: '${j['studio'] ?? ''}'.trim(),
       cls: '${j['cls'] ?? ''}'.trim(),
+      locked: _truthy(j['locked']),
+      lockedKind: j['locked'] is String ? (j['locked'] as String).trim() : (_truthy(j['locked']) ? 'true' : ''),
+      lockedReason: '${j['locked_reason'] ?? ''}'.trim(),
+      offline: _truthy(j['offline']),
+      offlineReason: '${j['offline_reason'] ?? ''}'.trim(),
+      transient: _truthy(j['transient']),
+      notice: '${j['notice'] ?? ''}'.trim(),
+      unplayableReason: '${j['unplayable_reason'] ?? ''}'.trim(),
+      paid: _truthy(j['paid']),
     );
   }
 }

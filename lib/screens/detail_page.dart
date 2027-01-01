@@ -130,8 +130,8 @@ class _DetailPageState extends State<DetailPage> {
       });
       if (_error) return;
       // v4.6: 可播放内容进页即解析 playInfo + 预热首片/首两片，并展示临时 tag；
-      // 图集/图文/帖子不发无效播放请求、不显示 tag
-      if (d.playable) {
+      // 图集/图文/帖子不发无效播放请求、不显示 tag；下架/不可达/付费锁定态同样不预热
+      if (d.playable && !d.blocked) {
         unawaited(_preloadVideo(d));
       } else {
         _resetPreloadTag();
@@ -173,9 +173,29 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  /// 当前集的播放标识（与 PlayerPage 同一条推导规则：线路 > 单集 epid > 单集 id）。
+  String _epidFor(MediaDetail d, int ep, String lineId) {
+    for (var i = 0; i < d.eps.length; i++) {
+      final e = d.eps[i];
+      final no = e.ep > 0 ? e.ep : i + 1;
+      if (no == ep) return e.playEpid(lineId: lineId, pageId: _vid);
+    }
+    return lineId;
+  }
+
   Future<void> _play({int ep = 1}) async {
     final d = _detail;
     if (d == null) return;
+    if (d.offline || d.transient) {
+      _toast(d.notice.trim().isNotEmpty
+          ? d.notice.trim()
+          : (d.offline ? '源站已下架，无法播放' : '源站暂时无法访问，请稍后再试'));
+      return;
+    }
+    if (d.paidVideo) {
+      _toast('${d.lockedLabel}，当前不可播');
+      return;
+    }
     if (!d.playable) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('这条内容暂不可播放'), behavior: SnackBarBehavior.floating),
@@ -200,6 +220,8 @@ class _DetailPageState extends State<DetailPage> {
       src: widget.source.key,
       id: _vid,
       epid: lineId,
+      lineId: lineId,
+      cover: d.cover.isNotEmpty ? d.cover : widget.item.cover,
       route: RoutePrefs.videoSync(widget.source.key) ?? 'proxy',
       initialEp: targetEp,
       episodes: d.eps,
@@ -238,7 +260,7 @@ class _DetailPageState extends State<DetailPage> {
         widget.source.key,
         _vid,
         ep: _curEp,
-        epid: lineId.isEmpty ? null : lineId,
+        epid: _epidFor(d, _curEp, lineId).isEmpty ? null : _epidFor(d, _curEp, lineId),
         forceProxy: manual == 'proxy',
         forceDirect: manual == 'direct',
         forceClient: manual == 'client',
@@ -283,6 +305,161 @@ class _DetailPageState extends State<DetailPage> {
       final d = await MediaHubApi.instance.detail(widget.source.key, widget.item.id, refresh: true);
       if (mounted && (d.title.isNotEmpty || d.archive.isNotEmpty)) setState(() => _detail = d);
     } catch (_) {}
+  }
+
+  /// 轻量 toast（不可播状态点播放/下载时使用，不进播放器）。
+  void _toast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(msg),
+      behavior: SnackBarBehavior.floating,
+      duration: const Duration(milliseconds: 1500),
+    ));
+  }
+
+  /// 提示条：notice / offline / transient，可选重试。
+  Widget _noticeBar(String text, {Key? key, bool showRetry = false}) {
+    return Container(
+      key: key,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF6E5),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0x33F5A623)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.info_outline_rounded, size: 16, color: Color(0xFFB26A00)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(text, style: const TextStyle(color: Color(0xFF8A5300), fontSize: 12, height: 1.4, fontWeight: FontWeight.w500)),
+          ),
+          if (showRetry) ...[
+            const SizedBox(width: 6),
+            InkWell(
+              key: const ValueKey('detail-notice-retry'),
+              onTap: _load,
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(color: AppColors.brand, borderRadius: BorderRadius.circular(8)),
+                child: const Text('重试', style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600)),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// 列表页已带下来的摘要信息（标题/封面/作者/简介/评分/日期/时长/集数）先填入详情页占位，
+  /// 不等详情接口返回就有完整视觉，减少白屏与布局跳动；接口回来后无缝替换。
+  /// 解析失败/源站不可达时同一版式保留预填内容，改为提示条 + 重试按钮。
+  Widget _buildPrefill({
+    bool loading = true,
+    String? coverUrl,
+    String? title,
+    String? desc,
+    String? notice,
+    bool showRetry = false,
+  }) {
+    final it = widget.item;
+    final cov = MediaHubApi.imageUrl((coverUrl ?? '').isNotEmpty ? coverUrl! : it.cover);
+    final t = (title ?? '').trim().isNotEmpty ? title!.trim() : it.title;
+    final ds = (desc ?? '').trim().isNotEmpty ? desc!.trim() : it.desc;
+    final metas = <String>[
+      if (it.author.isNotEmpty) it.author,
+      if (it.score.isNotEmpty) '评分 ${it.score}',
+      if (it.date.isNotEmpty) it.date,
+      if (it.duration.isNotEmpty) it.duration,
+      if (it.eps > 0) '${it.eps} 集',
+    ];
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(14, 4, 14, 32),
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(18),
+          child: AspectRatio(
+            aspectRatio: 16 / 9,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Container(color: const Color(0xFF153A37)),
+                if (cov.isNotEmpty)
+                  PrivacyBlur(child: RouteImage(src: widget.source.key, url: cov, fit: BoxFit.cover, errorWidget: const SizedBox.shrink())),
+                Container(color: Colors.black.withValues(alpha: .16)),
+                if (loading)
+                  const Center(
+                    child: SizedBox(width: 30, height: 30, child: CupertinoActivityIndicator(radius: 14, color: Colors.white)),
+                  )
+                else
+                  const Center(child: Icon(Icons.play_disabled_rounded, size: 34, color: Colors.white54)),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text(t.isEmpty ? (loading ? '正在加载详情…' : '详情加载失败') : t,
+            style: const TextStyle(color: AppColors.text, fontSize: 17, fontWeight: FontWeight.w700, height: 1.3)),
+        if (metas.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, runSpacing: 6, children: [
+            for (final m in metas)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(color: AppColors.surface2, borderRadius: BorderRadius.circular(6)),
+                child: Text(m, style: const TextStyle(color: AppColors.text2, fontSize: 12)),
+              ),
+          ]),
+        ],
+        if (ds.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Text(ds,
+              maxLines: 4, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: AppColors.text2, fontSize: 13, height: 1.5)),
+        ],
+        const SizedBox(height: 14),
+        if (loading)
+          Row(mainAxisAlignment: MainAxisAlignment.center, children: const [
+            SizedBox(width: 16, height: 16, child: CupertinoActivityIndicator(radius: 8)),
+            SizedBox(width: 8),
+            Text('正在加载详情…', style: TextStyle(color: AppColors.text2, fontSize: 12)),
+          ])
+        else ...[
+          if ((notice ?? '').trim().isNotEmpty) _noticeBar(notice!.trim(), key: const ValueKey('detail-notice'), showRetry: showRetry),
+          if (showRetry) ...[
+            const SizedBox(height: 12),
+            Center(
+              child: CupertinoButton.filled(
+                key: const ValueKey('detail-retry'),
+                onPressed: _load,
+                color: AppColors.brand,
+                child: const Text('重试'),
+              ),
+            ),
+          ],
+        ],
+      ],
+    );
+  }
+
+  /// 解析失败 / 源站不可达：保留列表预填 + 提示条 + 重试，不退化成空页。
+  Widget _buildUnavailable(MediaDetail? d) {
+    final msg = (d?.noticeText.isNotEmpty == true)
+        ? d!.noticeText
+        : (d?.error.isNotEmpty == true)
+            ? d!.error
+            : (d?.transient == true
+                ? '源站暂时无法访问，请稍后再试'
+                : (d?.offline == true ? '源站已下架，无法播放' : '原站详情暂时不可用，已保留你的喜欢记录'));
+    return _buildPrefill(
+      loading: false,
+      coverUrl: d?.cover ?? '',
+      title: d?.title ?? '',
+      desc: d?.desc ?? '',
+      notice: msg,
+      showRetry: true,
+    );
   }
 
   @override
@@ -344,35 +521,9 @@ class _DetailPageState extends State<DetailPage> {
             ),
             Expanded(
               child: _loading
-                  ? const Center(child: CupertinoActivityIndicator(radius: 14))
+                  ? _buildPrefill()
                   : _error || d == null
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (widget.item.cover.isNotEmpty)
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(14),
-                                    child: SizedBox(
-                                      width: 132,
-                                      height: 176,
-                                      child: RouteImage(src: widget.source.key, url: MediaHubApi.imageUrl(widget.item.cover), fit: BoxFit.cover, errorWidget: const SizedBox.shrink()),
-                                    ),
-                                  ),
-                                const SizedBox(height: 12),
-                                Text(widget.item.title.isEmpty ? '详情加载失败' : widget.item.title,
-                                    textAlign: TextAlign.center, style: const TextStyle(color: AppColors.text, fontSize: 14, fontWeight: FontWeight.w600)),
-                                const SizedBox(height: 6),
-                                Text((d?.error.isNotEmpty == true) ? d!.error : '原站详情暂时不可用，已保留你的喜欢记录',
-                                    textAlign: TextAlign.center, style: const TextStyle(color: AppColors.text2, fontSize: 12)),
-                                const SizedBox(height: 12),
-                                CupertinoButton.filled(onPressed: _load, color: AppColors.brand, child: const Text('重试')),
-                              ],
-                            ),
-                          ),
-                        )
+                      ? _buildUnavailable(d)
                       : ListView(
                           controller: _scroll,
                           padding: const EdgeInsets.fromLTRB(14, 4, 14, 32),
@@ -390,21 +541,29 @@ class _DetailPageState extends State<DetailPage> {
                                     Container(color: Colors.black.withValues(alpha: .16)),
                                     Center(
                                       child: InkWell(
+                                        key: const ValueKey('detail-play-overlay'),
                                         onTap: () => _play(ep: _curEp),
                                         child: Container(
                                           width: 54,
                                           height: 54,
-                                          decoration: const BoxDecoration(color: Color(0xE6FFFFFF), shape: BoxShape.circle),
-                                          child: const Icon(Icons.play_arrow_rounded, size: 32, color: AppColors.brand),
+                                          decoration: BoxDecoration(
+                                            color: d.blocked ? const Color(0x99FFFFFF) : const Color(0xE6FFFFFF),
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: Icon(
+                                            d.blocked ? Icons.lock_outline_rounded : Icons.play_arrow_rounded,
+                                            size: 32,
+                                            color: d.blocked ? AppColors.text3 : AppColors.brand,
+                                          ),
                                         ),
                                       ),
                                     ),
-                                    const Positioned(
+                                    Positioned(
                                       left: 10,
                                       bottom: 10,
-                                      child: BadgePill('可播放'),
+                                      child: BadgePill(d.blocked ? (d.paidVideo ? d.lockedLabel : '不可播放') : '可播放'),
                                     ),
-                                    if (_preloadState != _PreloadTagState.hidden)
+                                    if (!d.blocked && _preloadState != _PreloadTagState.hidden)
                                       Positioned(
                                         right: 10,
                                         bottom: 10,
@@ -445,6 +604,11 @@ class _DetailPageState extends State<DetailPage> {
                               ),
                             ),
                             const SizedBox(height: 14),
+                            if (d.noticeText.isNotEmpty || d.error.isNotEmpty) ...[
+                              _noticeBar(d.noticeText.isNotEmpty ? d.noticeText : d.error,
+                                  key: const ValueKey('detail-notice'), showRetry: d.transient),
+                              const SizedBox(height: 12),
+                            ],
                             PrivacyBlur(child: Text(d.title, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700, height: 1.35))),
                             if (d.archive.isNotEmpty) ArchiveStatusBar(archive: d.archive, onRetried: (_) => _refreshDetailQuiet()),
                             if (d.author.isNotEmpty) ...[
@@ -525,16 +689,21 @@ class _DetailPageState extends State<DetailPage> {
                               children: [
                                 Expanded(
                                   child: FilledButton.icon(
+                                    key: const ValueKey('detail-play-btn'),
                                     onPressed: () => _play(ep: _curEp),
                                     style: FilledButton.styleFrom(
-                                      backgroundColor: AppColors.brand,
+                                      backgroundColor: d.blocked ? AppColors.border : AppColors.brand,
                                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                                       minimumSize: const Size(0, 44),
                                     ),
-                                    icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                                    label: const Text(
-                                      '立即播放',
-                                      style: TextStyle(fontWeight: FontWeight.w600),
+                                    icon: Icon(d.blocked && d.paidVideo ? Icons.lock_outline_rounded : Icons.play_arrow_rounded,
+                                        size: 18, color: d.blocked ? AppColors.text2 : null),
+                                    label: Text(
+                                      d.paidVideo ? d.lockedLabel : '立即播放',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        color: d.blocked ? AppColors.text2 : null,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -581,7 +750,7 @@ class _DetailPageState extends State<DetailPage> {
                                         if (_lineIdx == i) return;
                                         setState(() => _lineIdx = i);
                                         // 切换线路后重新预热该线路（保持播放器命中缓存）
-                                        if (d.playable) unawaited(_preloadVideo(d));
+                                        if (d.playable && !d.blocked) unawaited(_preloadVideo(d));
                                       },
                                       borderRadius: BorderRadius.circular(8),
                                       child: Container(
@@ -866,6 +1035,16 @@ class _DetailPageState extends State<DetailPage> {
   Future<void> _download() async {
     final d = _detail;
     if (d == null || _dlBusy) return;
+    if (d.offline || d.transient) {
+      _toast(d.notice.trim().isNotEmpty
+          ? d.notice.trim()
+          : (d.offline ? '源站已下架，无法下载' : '源站暂时无法访问，请稍后再试'));
+      return;
+    }
+    if (d.paidVideo) {
+      _toast('${d.lockedLabel}，当前不可下载');
+      return;
+    }
     if (d.eps.isEmpty && !d.playable) return;
     final all = d.eps.isNotEmpty
         ? d.eps.map((e) => {'ep': e.ep > 0 ? e.ep : 1, 'id': e.id}).cast<Map<String, dynamic>>().toList()
