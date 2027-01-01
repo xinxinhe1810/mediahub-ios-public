@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../api/mediahub_api.dart';
+import '../data/sources.dart';
 import '../models/local_dir.dart';
 import '../models/models.dart';
 import '../state/ui_memory.dart';
@@ -121,10 +122,16 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
   }
 
   void _applyCats(Set<String> next) {
+    // v5.6: tx 等按 id 单选的源（catQuery 只带 picked.first）只允许单选，避免多选只生效第一个。
+    var picked = next;
+    if (widget.source.key == 'tx' && picked.length > 1) {
+      final added = picked.difference(_selCats);
+      picked = added.isNotEmpty ? {added.last} : {picked.last};
+    }
     setState(() {
       _selCats
         ..clear()
-        ..addAll(next);
+        ..addAll(picked);
     });
     _load(reset: true);
   }
@@ -182,31 +189,53 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
       setState(() => _loadingMore = true);
     }
     try {
-      var res = widget.source.key == 'local'
-          ? await MediaHubApi.instance.localList(page: _page, cat: _lsCat, pref: _lsPref)
-          : await MediaHubApi.instance.list(widget.source.key, _requestKind, page: _page, extra: _catQuery);
-      // 推荐 tab 发 kind=rec 遇到空列表时，用服务端 Web 同款空 kind 再取一次（个别源只认空 kind）。
-      if (res.items.isEmpty && _page == 1 && _listKind == 'rec' && _requestKind != '') {
-        final alt = await MediaHubApi.instance.list(widget.source.key, '', page: _page, extra: _catQuery);
-        if (alt.items.isNotEmpty) res = alt;
-      }
+      // v5.6: 列表过滤 /api/taste/bans 里被屏蔽的条目（60s 缓存，key 用 canonicalSrc 归一）。
+      final bans = await MediaHubApi.instance.tasteBans();
       if (!mounted || rid != _requestId) return;
-      final seen = _items.map((e) => e.id).toSet();
-      // 不少源（tx/hg/yg/hv/hjw/cos/av）的列表项不带 src：回填当前源 key，
-      // 否则封面（dy 兜底）与收藏（src 为空）都会写错。
-      final add = res.items
-          .where((e) => !seen.contains(e.id))
-          .map((e) => e.src.isEmpty ? e.withSrc(widget.source.key) : e)
-          .toList();
+      var page = _page;
+      var skippedBanPages = 0;
+      const maxBanSkipPages = 5;
+      final addAll = <MediaItem>[];
+      late ListResult finalRes;
+      while (true) {
+        var res = widget.source.key == 'local'
+            ? await MediaHubApi.instance.localList(page: page, cat: _lsCat, pref: _lsPref)
+            : await MediaHubApi.instance.list(widget.source.key, _requestKind, page: page, extra: _catQuery);
+        // 推荐 tab 发 kind=rec 遇到空列表时，用服务端 Web 同款空 kind 再取一次（个别源只认空 kind）。
+        if (res.items.isEmpty && page == 1 && _listKind == 'rec' && _requestKind != '') {
+          final alt = await MediaHubApi.instance.list(widget.source.key, '', page: page, extra: _catQuery);
+          if (alt.items.isNotEmpty) res = alt;
+        }
+        if (!mounted || rid != _requestId) return;
+        final seen = <String>{..._items.map((e) => e.id), ...addAll.map((e) => e.id)};
+        // 不少源（tx/hg/yg/hv/hjw/cos/av）的列表项不带 src：回填当前源 key，
+        // 否则封面（dy 兜底）与收藏（src 为空）都会写错。
+        final add = res.items
+            .map((e) => e.src.isEmpty ? e.withSrc(widget.source.key) : e)
+            .where((e) => !bans.contains('${canonicalSrc(e.src)}/${e.id}'))
+            .where((e) => !seen.contains(e.id))
+            .toList();
+        finalRes = res;
+        addAll.addAll(add);
+        // 只有「整页条目都被 ban 屏蔽」才自动续拉下一页；重复项/源忽略分页时不续拉，防死循环。
+        final allBanned = res.items.isNotEmpty &&
+            res.items.every((e) => bans.contains('${canonicalSrc(e.src.isEmpty ? widget.source.key : e.src)}/${e.id}'));
+        if (add.isEmpty && allBanned && res.hasMore && skippedBanPages < maxBanSkipPages) {
+          page += 1;
+          skippedBanPages += 1;
+          continue;
+        }
+        break;
+      }
       setState(() {
-        _items.addAll(add);
-        _hasMore = res.hasMore && add.isNotEmpty;
-        _page += 1;
+        _items.addAll(addAll);
+        _hasMore = finalRes.hasMore;
+        _page = page + 1;
         _loading = false;
         _loadingMore = false;
-        _listReason = res.reason;
-        _listNotice = res.noticeText;
-        _listFetching = res.fetching || res.reason == 'fetching';
+        _listReason = finalRes.reason;
+        _listNotice = finalRes.noticeText;
+        _listFetching = finalRes.fetching || finalRes.reason == 'fetching';
       });
     } catch (e) {
       if (!mounted || rid != _requestId) return;
@@ -321,11 +350,12 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
   @override
   Widget build(BuildContext context) {
     final s = widget.source;
-    if (s.key == '98t') return Board98Page(onOpenSwitcher: widget.onOpenSwitcher);
+    if (s.key == '98t') return AppStatusBar(child: Board98Page(onOpenSwitcher: widget.onOpenSwitcher));
     final topTabs = _topTabs;
     final topIdx = topTabs.indexWhere((t) => t.key == _tab);
     final canSwipeTabs = topIdx >= 0 && topTabs.length > 1;
-    return Scaffold(
+    return AppStatusBar(
+      child: Scaffold(
       backgroundColor: AppColors.bg,
       body: SafeArea(
         bottom: false,
@@ -333,7 +363,13 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
           children: [
             _topbar(s),
             if (topTabs.isNotEmpty) _tabs(s),
-            if (s.key != 'local') SourceCatBar(cats: _cats, selected: _selCats, onChanged: _applyCats),
+            if (s.key != 'local')
+              SourceCatBar(
+                cats: _cats,
+                selected: _selCats,
+                singleSelect: s.key == 'tx',
+                onChanged: _applyCats,
+              ),
             if (s.key == 'local') _localCatBars(),
             Expanded(
               child: SwipeFollowPane(
@@ -347,6 +383,7 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
             _bottomBar(s),
           ],
         ),
+      ),
       ),
     );
   }
@@ -377,7 +414,7 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
                   ),
                   const SizedBox(width: 7),
                   ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 108),
+                    constraints: const BoxConstraints(maxWidth: 84),
                     child: Text(s.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
                   ),
                   const SizedBox(width: 3),
@@ -622,7 +659,7 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
       rows.add(bar(
         [
           CatBarItem('${parent.cat}::all', '全部 $kidsTotal', selected: _lsCat == parent.cat),
-          for (final k in parent.kids.take(30))
+          for (final k in parent.kids)
             CatBarItem(k.cat, dirLabel(k), selected: _lsCat == k.cat),
         ],
         (key) {
@@ -706,7 +743,14 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
             crossAxisCount: cols,
             mainAxisSpacing: 14,
             crossAxisSpacing: 12,
-            childAspectRatio: cols == 1 ? .68 : .60,
+            mainAxisExtent: mediaGridMainAxisExtent(
+              context,
+              columns: cols,
+              imageAspect: 3 / 4,
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
+              crossAxisSpacing: 12,
+              contentHeight: 66,
+            ),
           ),
           itemBuilder: (_, i) {
             if (i >= _items.length) {
@@ -740,7 +784,14 @@ class _SourceWorkspaceState extends State<SourceWorkspace> {
           crossAxisCount: cols,
           mainAxisSpacing: 14,
           crossAxisSpacing: 10,
-          childAspectRatio: cols == 1 ? (video ? 1.35 : .68) : (video ? 1.04 : .60),
+          mainAxisExtent: mediaGridMainAxisExtent(
+            context,
+            columns: cols,
+            imageAspect: video ? 16 / 9 : 3 / 4,
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
+            crossAxisSpacing: 10,
+            contentHeight: 66,
+          ),
         ),
         itemBuilder: (_, i) {
           if (i >= _items.length) {

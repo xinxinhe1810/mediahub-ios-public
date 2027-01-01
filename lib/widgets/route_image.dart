@@ -20,6 +20,9 @@ class RouteImage extends StatefulWidget {
   final int? cacheWidth;
   final Widget? errorWidget;
 
+  /// 测试注入：模拟唯一 WebView 槽位已被其它图片占用（验证 busy 上报）。
+  static bool debugForceWebViewBusy = false;
+
   const RouteImage({
     super.key,
     required this.src,
@@ -357,7 +360,7 @@ class _RouteImageState extends State<RouteImage> {
       _reportImgErr('webview_denied');
       return;
     }
-    if (_activeWebViews >= 1) {
+    if (RouteImage.debugForceWebViewBusy || _activeWebViews >= 1) {
       _webBusy = false;
       if (mounted) setState(() { _failed = true; if (_route == 'webview') _route = 'proxy'; });
       _reportImgErr('webview_busy');

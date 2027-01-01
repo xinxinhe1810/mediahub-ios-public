@@ -181,7 +181,14 @@ class _Board98PageState extends State<Board98Page> {
                               crossAxisCount: UiLayout.current.postColumns,
                               mainAxisSpacing: 14,
                               crossAxisSpacing: 12,
-                              childAspectRatio: UiLayout.current.postColumns == 1 ? .68 : .60,
+                              mainAxisExtent: mediaGridMainAxisExtent(
+                                context,
+                                columns: UiLayout.current.postColumns,
+                                imageAspect: 3 / 4,
+                                padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
+                                crossAxisSpacing: 12,
+                                contentHeight: 66,
+                              ),
                             ),
                             itemBuilder: (_, i) {
                               if (i >= _items.length) {
@@ -354,7 +361,19 @@ class _Thread98PageState extends State<Thread98Page> {
                         shrinkWrap: true,
                         physics: const NeverScrollableScrollPhysics(),
                         itemCount: imgs.length,
-                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, mainAxisSpacing: 10, crossAxisSpacing: 10, childAspectRatio: 3 / 4),
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 2,
+                          mainAxisSpacing: 10,
+                          crossAxisSpacing: 10,
+                          mainAxisExtent: mediaGridMainAxisExtent(
+                            context,
+                            columns: 2,
+                            imageAspect: 3 / 4,
+                            padding: const EdgeInsets.fromLTRB(14, 0, 14, 0),
+                            crossAxisSpacing: 10,
+                            contentHeight: 0,
+                          ),
+                        ),
                         itemBuilder: (_, i) => InkWell(
                           onTap: () => _open(i),
                           child: ClipRRect(

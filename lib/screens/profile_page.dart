@@ -235,6 +235,16 @@ class _ServerSettingsPageState extends State<ServerSettingsPage> {
   late final TextEditingController _config;
   String _status = '';
   bool _busy = false;
+  /// 当前配置的额外请求头（导入的 headers/Authorization），测试与保存都要带上。
+  Map<String, String> _headers = {};
+  /// _headers 所属的服务端地址：地址被改成别的服务器后必须清空，避免把 A 的 token 发给 B。
+  String _headersBase = '';
+
+  String _baseKey(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return '';
+    return ServerConfig.normalizeBase(s);
+  }
 
   @override
   void initState() {
@@ -242,10 +252,35 @@ class _ServerSettingsPageState extends State<ServerSettingsPage> {
     _name = TextEditingController(text: ServerConfig.name);
     _base = TextEditingController(text: MediaHubApi.baseUrl);
     _config = TextEditingController();
+    _headers = Map<String, String>.from(ServerConfig.headers);
+    _headersBase = _baseKey(MediaHubApi.baseUrl);
+    _base.addListener(_onBaseChanged);
+  }
+
+  void _onBaseChanged() {
+    if (_headers.isEmpty) {
+      _headersBase = _baseKey(_base.text);
+      return;
+    }
+    final cur = _baseKey(_base.text);
+    if (cur == _headersBase) return;
+    setState(() {
+      _headers = {};
+      _headersBase = cur;
+      _status = '已更改地址，已清除导入的请求头（可重新导入配置）';
+    });
+  }
+
+  /// 只有与当前 base 匹配时才允许携带导入的 headers。
+  Map<String, String> get _headersForCurrentBase {
+    if (_headers.isEmpty) return const {};
+    if (_headersBase.isEmpty || _headersBase != _baseKey(_base.text)) return const {};
+    return Map<String, String>.from(_headers);
   }
 
   @override
   void dispose() {
+    _base.removeListener(_onBaseChanged);
     _name.dispose();
     _base.dispose();
     _config.dispose();
@@ -258,8 +293,10 @@ class _ServerSettingsPageState extends State<ServerSettingsPage> {
       final p = await ServerConfig.importFrom(_config.text);
       setState(() {
         _name.text = p.name;
+        _headersBase = _baseKey(p.baseUrl);
         _base.text = p.baseUrl;
-        _status = '已解析配置：${p.baseUrl}${p.headers.isNotEmpty ? '（含请求头）' : ''}';
+        _headers = Map<String, String>.from(p.headers);
+        _status = '已解析配置：${p.baseUrl}${p.headers.isNotEmpty ? '（含请求头 ${p.headers.keys.join(', ')}）' : ''}';
       });
     } catch (e) {
       setState(() => _status = '导入失败：$e');
@@ -270,9 +307,10 @@ class _ServerSettingsPageState extends State<ServerSettingsPage> {
 
   Future<void> _test() async {
     final base = ServerConfig.normalizeBase(_base.text);
+    final headers = _headersForCurrentBase;
     setState(() { _busy = true; _status = '正在连接 $base …'; });
     try {
-      final r = await http.get(Uri.parse('$base/api/s/ui')).timeout(const Duration(seconds: 8));
+      final r = await http.get(Uri.parse('$base/api/s/ui'), headers: headers).timeout(const Duration(seconds: 8));
       if (r.statusCode >= 200 && r.statusCode < 300) {
         setState(() => _status = '连接成功：HTTP ${r.statusCode}');
       } else {
@@ -294,7 +332,7 @@ class _ServerSettingsPageState extends State<ServerSettingsPage> {
     await ServerConfig.save(ServerProfile(
       name: _name.text.trim().isEmpty ? 'MediaHub' : _name.text.trim(),
       baseUrl: base,
-      headers: Map<String, String>.from(ServerConfig.headers),
+      headers: _headersForCurrentBase,
     ));
     if (!mounted) return;
     Navigator.of(context).pop(true);

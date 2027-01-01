@@ -188,7 +188,14 @@ class _KindItemsPageState extends State<KindItemsPage> {
                         crossAxisCount: UiLayout.current.videoColumns,
                         mainAxisSpacing: 14,
                         crossAxisSpacing: 12,
-                        childAspectRatio: UiLayout.current.videoColumns == 1 ? 1.35 : (16 / 9) / 1.68,
+                        mainAxisExtent: mediaGridMainAxisExtent(
+                          context,
+                          columns: UiLayout.current.videoColumns,
+                          imageAspect: 16 / 9,
+                          padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
+                          crossAxisSpacing: 12,
+                          contentHeight: 66,
+                        ),
                       ),
                       itemBuilder: (_, i) {
                         if (i >= _items.length) return const Center(child: CupertinoActivityIndicator(radius: 12));

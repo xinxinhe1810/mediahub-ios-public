@@ -21,11 +21,8 @@ Future<void> main() async {
   PaintingBinding.instance.imageCache.maximumSize = 300;
   // 两个 prefs 并行读取；MediaKit 延迟到首次播放前初始化
   await Future.wait([ServerConfig.load(), Privacy.load(), PlaybackSettings.load(), MediaHubPlayInfoApi.ensureLoaded(), UiLayout.load()]);
-  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-    statusBarColor: Colors.transparent,
-    statusBarIconBrightness: Brightness.light,
-    statusBarBrightness: Brightness.dark,
-  ));
+  // 默认浅色页面：深色状态栏图标；全屏深色 feed/播放器在各自页面用 AnnotatedRegion 覆盖为浅色。
+  SystemChrome.setSystemUIOverlayStyle(AppStatusBarStyle.dark);
   runApp(const MediaHubApp());
   // 首帧后再预建本地代理与缓存索引，不阻塞冷启动
   WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -53,14 +50,17 @@ class MediaHubApp extends StatelessWidget {
           darkTheme: buildAppTheme(dark: false),
           home: const HomeShell(),
           builder: (context, child) {
-            return CupertinoTheme(
-              data: CupertinoThemeData(
-                brightness: dark ? Brightness.dark : Brightness.light,
-                primaryColor: dark ? AppColors.accent : AppColors.lightAccent,
-                scaffoldBackgroundColor: dark ? AppColors.bg : AppColors.lightBg,
-                barBackgroundColor: dark ? AppColors.bg : AppColors.lightBg,
+            return AppStatusBar(
+              // 根层默认深色图标（浅色页兜底）；全屏 feed/播放器/图集大图页内含 light 的 AnnotatedRegion 会覆盖。
+              child: CupertinoTheme(
+                data: CupertinoThemeData(
+                  brightness: dark ? Brightness.dark : Brightness.light,
+                  primaryColor: dark ? AppColors.accent : AppColors.lightAccent,
+                  scaffoldBackgroundColor: dark ? AppColors.bg : AppColors.lightBg,
+                  barBackgroundColor: dark ? AppColors.bg : AppColors.lightBg,
+                ),
+                child: child ?? const SizedBox.shrink(),
               ),
-              child: child ?? const SizedBox.shrink(),
             );
           },
         );

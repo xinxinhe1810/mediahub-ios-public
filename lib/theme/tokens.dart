@@ -1,4 +1,52 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+/// 状态栏样式：浅色页面用深色图标（默认），全屏深色页用浅色图标。
+class AppStatusBarStyle {
+  static const dark = SystemUiOverlayStyle(
+    statusBarColor: Colors.transparent,
+    statusBarIconBrightness: Brightness.dark,
+    statusBarBrightness: Brightness.light,
+  );
+  static const light = SystemUiOverlayStyle(
+    statusBarColor: Colors.transparent,
+    statusBarIconBrightness: Brightness.light,
+    statusBarBrightness: Brightness.dark,
+  );
+}
+
+/// 页面根级状态栏样式包装：浅色页面用 [light] = false（深色图标，默认），
+/// 黑色全屏页（feed/图集查看器/播放器）用 [light] = true（浅色图标）。
+/// 用 AnnotatedRegion 而不是全局 SystemChrome，避免切换页面后样式泄漏。
+class AppStatusBar extends StatelessWidget {
+  final bool light;
+  final Widget child;
+  const AppStatusBar({super.key, this.light = false, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: light ? AppStatusBarStyle.light : AppStatusBarStyle.dark,
+      child: child,
+    );
+  }
+}
+
+/// 封面网格卡片高度：列宽 × 图比例 + 内容高度（标题/来源/元信息），代替 childAspectRatio，
+/// 避免小屏或长标题时 RenderFlex 溢出。
+double mediaGridMainAxisExtent(
+  BuildContext context, {
+  required int columns,
+  required double imageAspect,
+  required EdgeInsets padding,
+  required double crossAxisSpacing,
+  double contentHeight = 66,
+}) {
+  final totalWidth = MediaQuery.sizeOf(context).width - padding.left - padding.right;
+  final cellWidth = ((totalWidth - crossAxisSpacing * (columns - 1)) / columns).clamp(1.0, double.infinity).toDouble();
+  final scale = MediaQuery.textScalerOf(context).scale(1.0);
+  return cellWidth / imageAspect + contentHeight * scale;
+}
 
 /// MediaHub v4.2 双主题状态（默认深空 #101114，可实时切换雾白 #FAFAFD）
 class AppThemeMode {

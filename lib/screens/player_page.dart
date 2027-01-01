@@ -15,6 +15,7 @@ import '../services/last_route.dart';
 import '../services/playback_settings.dart';
 import '../services/route_prefs.dart';
 import '../services/reason_text.dart';
+import '../state/privacy.dart';
 import '../theme/tokens.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/privacy_eye.dart';
@@ -50,6 +51,8 @@ class PlayerPage extends StatefulWidget {
   /// 测试注入：替换真实解码控制器 / 初始化过程（用于验证切集过渡、线路切换）。
   static MhVideoController Function(String url, Map<String, String> headers, String decodePref)? debugControllerFactory;
   static Future<void> Function(MhVideoController ctrl)? debugInitializeHook;
+  /// 测试注入：替换直连失败回落到代理时的 openUrl（验证 fallback 目标地址）。
+  static Future<void> Function(MhVideoController ctrl, String url, Map<String, String> headers)? debugOpenUrlHook;
 
   const PlayerPage({
     super.key,
@@ -88,7 +91,7 @@ class PlayerPage extends StatefulWidget {
   State<PlayerPage> createState() => _PlayerPageState();
 }
 
-class _PlayerPageState extends State<PlayerPage> {
+class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late MhVideoController _controller;
   bool _ready = false;
   bool _error = false;
@@ -96,6 +99,14 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _playing = false;
   bool _locked = false;
   Timer? _hideTimer;
+  // v5.6: 播放中轻量进度刷新（仅播放且前台运行；暂停/后台/拖动时停）
+  Timer? _progressTimer;
+  bool _foreground = true;
+  // 上次 build 已渲染的位置/时长：ticker 仅在真正有变化时 setState，避免空转帧
+  Duration _builtPos = Duration.zero;
+  Duration _builtDur = Duration.zero;
+  // v5.6: 蒙眼开启时暂停；记录此前是否在播放，关闭蒙眼后恢复
+  bool _resumeAfterPrivacy = false;
   // v4.9: 起播后等播放位置前进（首帧已渲染）立即收起播放按钮/遮罩；暂停才显示
   bool _awaitingStartHide = false;
   bool _wasPlaying = false;
@@ -297,7 +308,7 @@ class _PlayerPageState extends State<PlayerPage> {
       if (oldCtrl.value.isPlaying) {
         try { await oldCtrl.pause(); } catch (_) {}
       }
-      await nextCtrl.play();
+      await _playRespectingPrivacy(nextCtrl);
       if (!mounted) {
         await nextCtrl.dispose();
         return;
@@ -316,7 +327,7 @@ class _PlayerPageState extends State<PlayerPage> {
         _epRange = ((targetEp - 1) ~/ 24).clamp(0, 999);
         _route = info.route;
         _ready = true;
-        _playing = true;
+        _playing = !Privacy.enabled.value;
         _error = false;
         _switchingRoute = false;
         _epSwitching = false;
@@ -340,7 +351,7 @@ class _PlayerPageState extends State<PlayerPage> {
       });
       // 切集失败：恢复上一集（画面/进度未销毁）并提示
       if (_controller.value.isInitialized && !_controller.value.isPlaying) {
-        try { await _controller.play(); } catch (_) {}
+        try { await _playRespectingPrivacy(_controller); } catch (_) {}
       }
       _toast('第 $targetEp 集切换失败，已恢复第 $prevEp 集');
       _scheduleHide();
@@ -359,6 +370,8 @@ class _PlayerPageState extends State<PlayerPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    Privacy.enabled.addListener(_onPrivacyChanged);
     SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     // 倍速/解码/字幕样式/音量/连播 读取持久化偏好（同步静态值，未 load 过则用默认）
@@ -383,9 +396,9 @@ class _PlayerPageState extends State<PlayerPage> {
       _controller = shared;
       _ownsController = false;
       _ready = true;
-      _playing = shared.value.isPlaying;
+      _playing = shared.value.isPlaying && !Privacy.enabled.value;
       _controller.addListener(_onTick);
-      _controller.play();
+      unawaited(_playRespectingPrivacy(shared));
       _recordHistory();
       _awaitingStartHide = true;
       _lastPos = _controller.value.position;
@@ -406,6 +419,90 @@ class _PlayerPageState extends State<PlayerPage> {
         if (mounted) _cues = cues;
       });
     }
+    _syncProgressTicker();
+  }
+
+  // ---- v5.6: 播放进度定期刷新（修复进度条/时间在播放中冻结）----
+
+  void _startProgressTicker() {
+    if (_progressTimer != null) return;
+    _progressTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (!mounted) return;
+      // 仅播放态 + 前台 + 控制条可见时刷新；拖动/暂停/错误/解析中跳过
+      if (!_foreground || !_playing || _seeking || _error || _resolving || !_ready) return;
+      if (!_showOverlay || Privacy.enabled.value) return;
+      final v = _controller.value;
+      // 位置/时长未变化不重建（pumpAndSettle 友好，也避免暂停边缘空转）
+      if (v.position == _builtPos && v.duration == _builtDur) return;
+      setState(() {});
+    });
+  }
+
+  void _stopProgressTicker() {
+    _progressTimer?.cancel();
+    _progressTimer = null;
+  }
+
+  void _syncProgressTicker() {
+    final need = mounted && _foreground && _playing && !_seeking && !Privacy.enabled.value;
+    if (need) {
+      _startProgressTicker();
+    } else {
+      _stopProgressTicker();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _foreground = false;
+      _stopProgressTicker();
+    } else if (state == AppLifecycleState.resumed) {
+      _foreground = true;
+      _syncProgressTicker();
+    }
+  }
+
+  // ---- v5.6: 隐私蒙眼（暂停 + 模糊封面提示，关闭后恢复原播放状态）----
+
+  void _onPrivacyChanged() {
+    if (!mounted) return;
+    if (Privacy.enabled.value) {
+      final playing = _controller.value.isPlaying || _playing;
+      _resumeAfterPrivacy = playing;
+      _stopProgressTicker();
+      if (playing) {
+        unawaited(() async {
+          try { await _controller.pause(); } catch (_) {}
+        }());
+      }
+      setState(() {});
+      return;
+    }
+    final resume = _resumeAfterPrivacy;
+    _resumeAfterPrivacy = false;
+    if (resume && _ready && !_error && !_resolving) {
+      _lastPos = _controller.value.position;
+      _awaitingStartHide = true;
+      _syncProgressTicker();
+      unawaited(() async {
+        try { await _controller.play(); } catch (_) {}
+      }());
+    }
+    setState(() {});
+  }
+
+  /// 起播/切集时尊重蒙眼状态：开启蒙眼时保持暂停。
+  /// 注意：不在这里改写 _resumeAfterPrivacy —— 该标志只记录“蒙眼从关→开”那一刻的真实播放状态，
+  /// 切集/重试/失败恢复不得把它改成 true，否则关闭蒙眼会自动播放。
+  Future<void> _playRespectingPrivacy(MhVideoController c) async {
+    if (Privacy.enabled.value) {
+      try { await c.pause(); } catch (_) {}
+      return;
+    }
+    await c.play();
   }
 
   Future<void> _afterReady(MhVideoController c) async {
@@ -420,18 +517,19 @@ class _PlayerPageState extends State<PlayerPage> {
     await c.setVolume(_volume);
     await c.setMuted(_muted);
     if (_speed != 1.0) await c.setPlaybackSpeed(_speed);
-    await c.play();
+    await _playRespectingPrivacy(c);
     _recordHistory();
     if (!mounted) return;
     setState(() {
       _ready = true;
-      _playing = true;
+      _playing = !Privacy.enabled.value;
       _error = false;
       _completed = false;
       _advanced = false;
     });
     _awaitingStartHide = true;
     _lastPos = c.value.position;
+    _syncProgressTicker();
     _prefetchNext(_curEp);
   }
 
@@ -569,12 +667,16 @@ class _PlayerPageState extends State<PlayerPage> {
       // 直连播不动时自动回落到 NAS 代理；代理本身失败再报错。本地直链不注入代理。
       if (_route != 'proxy' && _route != 'local' && widget.src.isNotEmpty && widget.id.isNotEmpty) {
         if (!mounted) return;
-        final fallback = MediaHubApi.playUrl(widget.src, widget.id, ep: _curEp);
+        var fallback = MediaHubApi.playUrl(widget.src, widget.id, ep: _curEp);
+        if (fallback.contains('/api/s/m3u8')) {
+          // 走 m3u8 端点时必须显式 force_proxy=1，避免后端又分回直连形成死循环
+          fallback = '$fallback${fallback.contains('?') ? '&' : '?'}force_proxy=1';
+        }
         _route = 'proxy';
         _url = fallback;
         _headers = const {};
         try {
-          await c.openUrl(fallback, newHeaders: const {});
+          await _openUrlOnController(c, fallback, const {});
           _controller = c;
           if (c.degraded) _degradeToast(c);
           await _afterReady(c);
@@ -593,6 +695,16 @@ class _PlayerPageState extends State<PlayerPage> {
         _ready = false;
       });
     }
+  }
+
+  Future<void> _openUrlOnController(
+      MhVideoController c, String url, Map<String, String> headers) async {
+    final hook = PlayerPage.debugOpenUrlHook;
+    if (hook != null) {
+      await hook(c, url, headers);
+      return;
+    }
+    await c.openUrl(url, newHeaders: headers);
   }
 
   /// 错误态重试：用当前解码偏好重建控制器，从头播放。
@@ -708,6 +820,7 @@ class _PlayerPageState extends State<PlayerPage> {
         _cueText = nextCue;
       });
     }
+    _syncProgressTicker();
   }
 
   /// 播完事件：开启连播且还有下一集时自动切集，否则停留在片尾。
@@ -763,7 +876,7 @@ class _PlayerPageState extends State<PlayerPage> {
       await next.setMuted(_muted);
       await next.setPlaybackSpeed(_speed);
       if (pos.inMilliseconds > 0) await next.seekTo(pos);
-      if (wasPlaying) await next.play();
+      if (wasPlaying) await _playRespectingPrivacy(next);
       final oldCtrl = _controller;
       final ownedOld = _ownsController;
       if (!mounted) {
@@ -1127,6 +1240,11 @@ class _PlayerPageState extends State<PlayerPage> {
   Future<void> _selectRoute(String? target) async {
     if (_switchingRoute || widget.src.isEmpty || widget.id.isEmpty) return;
     if (_route == 'local') return; // 本地直链不可手动改线路
+    if (target == 'client' && !ClientResolver.instance.supports(widget.src)) {
+      // 规则可能已卸载/该源不支持端侧解析：直接提示，不调用 playInfo 也不写偏好
+      _toast('该源不支持客户端直连');
+      return;
+    }
     final prevPref = _manualPref;
     final prevRoute = _route;
     if (target == prevPref) return;
@@ -1154,7 +1272,7 @@ class _PlayerPageState extends State<PlayerPage> {
       if (oldCtrl.value.isPlaying) {
         try { await oldCtrl.pause(); } catch (_) {}
       }
-      if (wasPlaying) await next.play();
+      if (wasPlaying) await _playRespectingPrivacy(next);
       if (!mounted) {
         await next.dispose();
         return;
@@ -1188,7 +1306,7 @@ class _PlayerPageState extends State<PlayerPage> {
       if (!mounted) return;
       setState(() => _switchingRoute = false);
       if (wasPlaying && _controller.value.isInitialized) {
-        try { await _controller.play(); } catch (_) {}
+        try { await _playRespectingPrivacy(_controller); } catch (_) {}
       }
       _toast('线路切换失败，已恢复$_routeText');
       _scheduleHide();
@@ -1197,8 +1315,11 @@ class _PlayerPageState extends State<PlayerPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    Privacy.enabled.removeListener(_onPrivacyChanged);
     _hideTimer?.cancel();
     _hudTimer?.cancel();
+    _stopProgressTicker();
     _controller.removeListener(_onTick);
     if (_ownsController) _controller.dispose();
     SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
@@ -1209,6 +1330,8 @@ class _PlayerPageState extends State<PlayerPage> {
   @override
   Widget build(BuildContext context) {
     final v = _controller.value;
+    _builtPos = v.position;
+    _builtDur = v.duration;
     final pad = MediaQuery.of(context).padding;
     final land = _isLandscape;
     final showChrome = _showOverlay && !_locked;
@@ -1253,11 +1376,16 @@ class _PlayerPageState extends State<PlayerPage> {
                         )
                       : !_ready
                           ? _loadingSkeleton(resolving: false)
-                          : PrivacyVideo(
-                              child: AspectRatio(
-                                aspectRatio: v.aspectRatio > 0 ? v.aspectRatio : 16 / 9,
-                                child: _controller.buildVideo(),
-                              ),
+                          : ValueListenableBuilder<bool>(
+                              valueListenable: Privacy.enabled,
+                              builder: (_, priv, __) => priv
+                                  ? _privacyCover()
+                                  : PrivacyVideo(
+                                      child: AspectRatio(
+                                        aspectRatio: v.aspectRatio > 0 ? v.aspectRatio : 16 / 9,
+                                        child: _controller.buildVideo(),
+                                      ),
+                                    ),
                             ),
             ),
             // 切集过渡：旧集画面保留在下层，新集 ready 后覆盖层淡出
@@ -1449,11 +1577,13 @@ class _PlayerPageState extends State<PlayerPage> {
                                 onChangeStart: (x) {
                                   setState(() { _seeking = true; _seekValue = x; });
                                   _hideTimer?.cancel();
+                                  _stopProgressTicker();
                                 },
                                 onChanged: (x) => setState(() => _seekValue = x),
                                 onChangeEnd: (x) async {
                                   await _seekTo(x);
                                   if (mounted) setState(() => _seeking = false);
+                                  _syncProgressTicker();
                                   _scheduleHide();
                                 },
                               ),
@@ -1729,6 +1859,33 @@ class _PlayerPageState extends State<PlayerPage> {
           ],
         ),
       ),
+    );
+  }
+
+  /// 蒙眼态占位：模糊封面 + 明确提示（不再整块黑屏），避免声音继续播放。
+  Widget _privacyCover() {
+    final cover = _coverForEpisode(_episodeAt(_curEp));
+    return Stack(
+      key: const ValueKey('player-privacy-cover'),
+      fit: StackFit.expand,
+      children: [
+        _coverBackdrop(cover, tint: const Color(0x99050707)),
+        const ColoredBox(color: Color(0x73000000)),
+        const Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.visibility_off_outlined, color: Colors.white70, size: 34),
+              SizedBox(height: 10),
+              Text('已开启隐私蒙眼',
+                  style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600)),
+              SizedBox(height: 4),
+              Text('播放已暂停，关闭蒙眼后继续',
+                  style: TextStyle(color: Colors.white54, fontSize: 11)),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -2097,17 +2254,28 @@ class _PlayerPageState extends State<PlayerPage> {
   Widget _transportPlay() {
     return InkWell(
       onTap: () async {
+        if (Privacy.enabled.value) {
+          _toast('已开启隐私蒙眼，关闭后才能播放');
+          return;
+        }
         if (_playing) {
           await _controller.pause();
           _awaitingStartHide = false;
           _hideTimer?.cancel();
           // v4.9: 暂停才显示播放按钮/遮罩
-          if (mounted) setState(() => _showOverlay = true);
+          if (mounted) {
+            setState(() {
+              _showOverlay = true;
+              _playing = false;
+            });
+          }
+          _syncProgressTicker();
         } else {
           _awaitingStartHide = true;
           _lastPos = _controller.value.position;
-          await _controller.play();
+          await _playRespectingPrivacy(_controller);
           _hideTimer?.cancel();
+          _syncProgressTicker();
         }
       },
       customBorder: const CircleBorder(),

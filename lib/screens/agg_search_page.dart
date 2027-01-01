@@ -31,6 +31,7 @@ class _AggSearchPageState extends State<AggSearchPage> {
   bool _done = false;
   int _elapsed = 0;
   String _err = '';
+  Set<String> _bans = {};
 
   @override
   void initState() {
@@ -38,6 +39,14 @@ class _AggSearchPageState extends State<AggSearchPage> {
     UiLayout.notifier.addListener(_onLayoutChanged);
     UiLayout.ensureFresh();
     _loadSources();
+    MediaHubApi.instance.tasteBans().then((v) {
+      if (!mounted || v.isEmpty) return;
+      setState(() {
+        _bans = v;
+        // bans 可能晚于首轮 poll 返回：回刷已渲染条目，避免已展示的屏蔽项残留
+        _items.removeWhere((it) => v.contains('${it.src}/${it.id}'));
+      });
+    });
   }
 
   void _onLayoutChanged() {
@@ -103,6 +112,7 @@ class _AggSearchPageState extends State<AggSearchPage> {
         final src = canonicalSrc('${j['src'] ?? ''}');
         final vid = '${j['vid'] ?? j['id'] ?? ''}';
         if (vid.isEmpty || !seen.add('$src/$vid')) continue;
+        if (_bans.contains('$src/$vid')) continue;
         _items.add(MediaItem(
           id: vid,
           title: '${j['title'] ?? vid}',
@@ -192,7 +202,14 @@ class _AggSearchPageState extends State<AggSearchPage> {
                       crossAxisCount: UiLayout.current.videoColumns,
                       mainAxisSpacing: 14,
                       crossAxisSpacing: 12,
-                      childAspectRatio: UiLayout.current.videoColumns == 1 ? 1.35 : (16 / 9) / 1.68,
+                      mainAxisExtent: mediaGridMainAxisExtent(
+                        context,
+                        columns: UiLayout.current.videoColumns,
+                        imageAspect: 16 / 9,
+                        padding: const EdgeInsets.fromLTRB(14, 6, 14, 28),
+                        crossAxisSpacing: 12,
+                        contentHeight: 66,
+                      ),
                     ),
                     itemBuilder: (_, i) {
                       final it = _items[i];

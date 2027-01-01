@@ -292,7 +292,7 @@ void main() {
         }
         if (p == '/api/s/search') {
           searched.add('${req.url.queryParameters['src']}');
-          if (req.url.queryParameters['src'] == 't98') {
+          if (req.url.queryParameters['src'] == '98t' || req.url.queryParameters['src'] == 't98') {
             return _json([
               {'id': '4026833', 'title': '98堂搜索结果', 'cover': '', 'src': 't98', 'type': 'article'},
             ]);
@@ -312,7 +312,8 @@ void main() {
         await tester.tap(find.text('搜索'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 120));
-        expect(searched, contains('t98'));
+        expect(searched, contains('98t'), reason: '98堂搜索统一用 98t 请求（t98 别名结果少且无封面）');
+        expect(searched, isNot(contains('t98')));
         final card = tester.widget<MediaCard>(find.byType(MediaCard));
         expect(card.item.src, '98t', reason: 't98 归一为客户端 key 98t');
 

@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../data/sources.dart';
 import '../models/local_dir.dart';
 import '../models/models.dart';
 import '../services/client_resolver.dart';
@@ -522,7 +524,9 @@ class MediaHubApi {
         duration: '${j['hms'] ?? j['duration'] ?? ''}',
       ));
     }
-    final hasMore = items.length >= 20;
+    final total = data is Map ? int.tryParse('${data['total'] ?? ''}') : null;
+    // v5.6: 有 total 时按 total 判断是否还有下一页，避免末页不足 20 条被当成没有更多。
+    final hasMore = total != null ? page * 20 < total : items.length >= 20;
     return ListResult(items, hasMore);
   }
 
@@ -548,6 +552,46 @@ class MediaHubApi {
       // 预取失败不传播
       return null;
     }
+  }
+
+  /// /api/taste/bans 的 60s 内存缓存（按 baseUrl 隔离）；列表翻页/搜索短时间多次调用只打一次网络。
+  static Set<String>? _tasteBansCache;
+  static DateTime? _tasteBansAt;
+  static String _tasteBansBase = '';
+
+  @visibleForTesting
+  static void clearTasteBansCache() {
+    _tasteBansCache = null;
+    _tasteBansAt = null;
+    _tasteBansBase = '';
+  }
+
+  /// 解析一条 ban：兼容 `"src|vid"`（后端实际返回）、`"src/id"` 字符串与 `{src, vid/id}` map。
+  /// 统一输出 `canonicalSrc(src)/id`，与调用方匹配规则一致（t98 → 98t）。
+  static String? _parseBanEntry(dynamic e) {
+    if (e is Map) {
+      final src = '${e['src'] ?? ''}'.trim();
+      final id = '${e['vid'] ?? e['id'] ?? ''}'.trim();
+      if (src.isEmpty || id.isEmpty) return null;
+      return '${canonicalSrc(src)}/$id';
+    }
+    final s = '$e'.trim();
+    if (s.isEmpty) return null;
+    final pipe = s.indexOf('|');
+    if (pipe > 0 && pipe < s.length - 1) {
+      final src = s.substring(0, pipe).trim();
+      final id = s.substring(pipe + 1).trim();
+      if (src.isEmpty || id.isEmpty) return null;
+      return '${canonicalSrc(src)}/$id';
+    }
+    final slash = s.indexOf('/');
+    if (slash > 0 && slash < s.length - 1) {
+      final src = s.substring(0, slash).trim();
+      final id = s.substring(slash + 1).trim();
+      if (src.isEmpty || id.isEmpty) return null;
+      return '${canonicalSrc(src)}/$id';
+    }
+    return s;
   }
 }
 
@@ -673,10 +717,17 @@ extension MediaHubGlobalApi on MediaHubApi {
       {'key': 'hg', 'name': '黄果'},
       {'key': 'yg', 'name': '野果'},
       {'key': 'hv', 'name': '黄视频'},
-      {'key': 'dy', 'name': '抖阴'},
-      {'key': 'cos', 'name': 'Cosplay'},
-      {'key': 'av', 'name': '本地AV'},
+      {'key': 'ht', 'name': '黄桃'},
       {'key': 'tx', 'name': '糖心'},
+      {'key': 'caoliu', 'name': '草榴'},
+      {'key': 'cg', 'name': '51吃瓜'},
+      {'key': 'dsd', 'name': '懂色帝'},
+      {'key': 'hjw', 'name': '海角'},
+      {'key': 'mds', 'name': '每日大赛'},
+      {'key': 'mhxs', 'name': '漫画小说'},
+      {'key': 't98', 'name': '98堂'},
+      {'key': 'xv', 'name': 'sexvid'},
+      {'key': 'av', 'name': '本地AV'},
     ];
   }
 
@@ -691,6 +742,37 @@ extension MediaHubGlobalApi on MediaHubApi {
         .map((e) => MediaItem.fromJson(e.cast<String, dynamic>()))
         .where((e) => e.id.isNotEmpty)
         .toList();
+  }
+
+  /// /api/taste/bans：被「不喜欢」屏蔽的条目，返回 `canonicalSrc/id` 集合；失败静默空集。
+  Future<Set<String>> tasteBans({bool refresh = false}) async {
+    final now = DateTime.now();
+    final cached = MediaHubApi._tasteBansCache;
+    final at = MediaHubApi._tasteBansAt;
+    if (!refresh &&
+        cached != null &&
+        MediaHubApi._tasteBansBase == MediaHubApi.baseUrl &&
+        at != null &&
+        now.difference(at) < const Duration(seconds: 60)) {
+      return cached;
+    }
+    try {
+      final d = await MediaHubApi.instance._getJson('/api/taste/bans', timeout: const Duration(seconds: 3));
+      final raw = d is Map ? (d['items'] ?? d['bans'] ?? d['list'] ?? const []) : d;
+      final out = <String>{};
+      if (raw is List) {
+        for (final e in raw) {
+          final k = MediaHubApi._parseBanEntry(e);
+          if (k != null) out.add(k);
+        }
+      }
+      MediaHubApi._tasteBansCache = out;
+      MediaHubApi._tasteBansAt = now;
+      MediaHubApi._tasteBansBase = MediaHubApi.baseUrl;
+      return out;
+    } catch (_) {
+      return <String>{};
+    }
   }
 
   Future<ListCenter> tasteList(String verdict, {int page = 1, int size = 60, String src = ''}) async {
@@ -921,7 +1003,7 @@ extension MediaHubPlayInfoApi on MediaHubApi {
     _inFlight[key] = fut;
     fut.whenComplete(() {
       if (identical(_inFlight[key], fut)) _inFlight.remove(key);
-    });
+    }).ignore();
     return fut;
   }
 
@@ -1186,6 +1268,8 @@ extension MediaHubManageApi on MediaHubApi {
       'url': url,
       'confirmed': confirmed,
     });
+    // 「不喜欢」/取消喜欢后立刻让 /api/taste/bans 的 60s 缓存失效，避免返回列表仍被旧缓存过滤或继续显示。
+    MediaHubApi.clearTasteBansCache();
     if (d is Map && d['v'] != null && '${d['v']}'.isNotEmpty) return '${d['v']}';
     return null;
   }

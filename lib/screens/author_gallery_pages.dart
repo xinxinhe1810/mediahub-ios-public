@@ -34,9 +34,55 @@ class _AuthorPageState extends State<AuthorPage> {
   bool _crawling = false;
   bool _following = false;
   bool _followBusy = false;
-  int _filterTab = 0; // 0:作品 1:最新 2:热门 3:图集
-  static const _filterTabs = ['作品', '最新', '热门', '图集'];
+  int _followSeq = 0;
+  bool _followTouched = false;
+  int _filterTab = 0; // 0:作品 1:最新 3:图集（2:热门 为旧假筛选，已移除）
   bool get _supportsFollow => widget.src == 'hjw' || widget.src == '98t' || widget.src == 'caoliu';
+  bool get _supportsCrawl => widget.src == '98t' || (widget.src == 'hjw' && widget.authorId.isNotEmpty);
+
+  /// 当前列表里是否真实存在图集/图文条目（98t/hjw 等没有图集项的源不展示「图集」tab）。
+  bool get _hasGalleryItems => _items.any((x) {
+        final k = '${x.kind} ${x.type}'.toLowerCase();
+        return RegExp(r'gallery|album|photo|\bimage\b|图集').hasMatch(k);
+      });
+
+  /// 当前源真实支持的筛选（不支持的 tab 直接隐藏，不显示假筛选）。
+  List<MapEntry<int, String>> get _filterChoices {
+    final src = findSource(widget.src);
+    final supportsGallery = widget.src == 'hjw' || widget.src == '98t' || widget.src == 'cos' || src?.group == '图集类';
+    return [
+      const MapEntry(0, '作品'),
+      const MapEntry(1, '最新'),
+      if (supportsGallery && _hasGalleryItems) const MapEntry(3, '图集'),
+    ];
+  }
+
+  Future<void> _initFollow() async {
+    if (!_supportsFollow) return;
+    final seq = ++_followSeq;
+    try {
+      final rows = await MediaHubApi.instance.followList();
+      final key = widget.authorId.isNotEmpty ? widget.authorId : widget.name;
+      final hit = rows
+          .where((r) =>
+              '${r['src'] ?? ''}' == widget.src &&
+              (('${r['aid'] ?? ''}' == key) || ('${r['name'] ?? ''}' == widget.name)))
+          .firstOrNull;
+      // 被禁用关注（enabled=0/false）时不能显示已关注；
+      // 异步结果晚到且用户已手动切换过关注状态时不得覆盖。
+      final enabled = hit != null && _followFlag(hit['enabled']);
+      if (!mounted || seq != _followSeq || _followTouched) return;
+      setState(() => _following = enabled);
+    } catch (_) {}
+  }
+
+  static bool _followFlag(dynamic v) {
+    if (v == null) return true;
+    if (v is bool) return v;
+    if (v is num) return v != 0;
+    final s = '$v'.trim().toLowerCase();
+    return s != '0' && s != 'false' && s != 'no';
+  }
 
   Future<void> _toggleFollow() async {
     if (_followBusy || !_supportsFollow) return;
@@ -57,6 +103,9 @@ class _AuthorPageState extends State<AuthorPage> {
       );
       if (ok != true || !mounted) return;
     }
+    // 用户手动操作后，晚到的 _initFollow 结果不得覆盖
+    _followTouched = true;
+    _followSeq++;
     setState(() => _followBusy = true);
     try {
       final aid = widget.authorId.isNotEmpty ? widget.authorId : widget.name;
@@ -76,6 +125,7 @@ class _AuthorPageState extends State<AuthorPage> {
     });
     UiLayout.notifier.addListener(_onLayoutChanged);
     UiLayout.ensureFresh();
+    _initFollow();
     _load();
   }
 
@@ -143,7 +193,7 @@ class _AuthorPageState extends State<AuthorPage> {
     final displayItems = _filterTab == 1
         ? _items.reversed.toList()
         : (_filterTab == 3 ? _items.where((x) => x.kind == 'image' || x.type == 'image' || x.type == 'gallery').toList() : _items);
-    final shown = displayItems.isNotEmpty ? displayItems : _items;
+    final shown = displayItems;
     return Scaffold(
       backgroundColor: AppColors.bg,
       appBar: AppBar(
@@ -192,11 +242,13 @@ class _AuthorPageState extends State<AuthorPage> {
                         onPressed: _followBusy ? null : _toggleFollow,
                         child: Text(_following ? '已关注' : '＋ 关注'),
                       ),
-                      const SizedBox(width: 10),
-                      OutlinedButton(
-                        onPressed: _crawling ? null : _crawl,
-                        child: Text(_crawling ? '抓取中…' : '抓取新帖'),
-                      ),
+                      if (_supportsCrawl) ...[
+                        const SizedBox(width: 10),
+                        OutlinedButton(
+                          onPressed: _crawling ? null : _crawl,
+                          child: Text(_crawling ? '抓取中…' : '抓取新帖'),
+                        ),
+                      ],
                     ],
                   ),
                 ],
@@ -205,14 +257,15 @@ class _AuthorPageState extends State<AuthorPage> {
                   height: 36,
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
-                    itemCount: _filterTabs.length,
+                    itemCount: _filterChoices.length,
                     separatorBuilder: (_, __) => const SizedBox(width: 8),
                     itemBuilder: (_, idx) {
-                      final on = idx == _filterTab;
+                      final choice = _filterChoices[idx];
+                      final on = choice.key == _filterTab;
                       return ChoiceChip(
-                        label: Text(_filterTabs[idx]),
+                        label: Text(choice.value),
                         selected: on,
-                        onSelected: (_) => setState(() => _filterTab = idx),
+                        onSelected: (_) => setState(() => _filterTab = choice.key),
                       );
                     },
                   ),
@@ -233,9 +286,14 @@ class _AuthorPageState extends State<AuthorPage> {
                           crossAxisCount: cols,
                           mainAxisSpacing: 14,
                           crossAxisSpacing: 12,
-                          childAspectRatio: cols == 1
-                              ? (isPortrait ? .68 : 1.35)
-                              : (isPortrait ? (3 / 4) / 1.42 : (16 / 9) / 1.68),
+                          mainAxisExtent: mediaGridMainAxisExtent(
+                            context,
+                            columns: cols,
+                            imageAspect: isPortrait ? 3 / 4 : 16 / 9,
+                            padding: const EdgeInsets.fromLTRB(14, 6, 14, 28),
+                            crossAxisSpacing: 12,
+                            contentHeight: 66,
+                          ),
                         ),
                         itemBuilder: (_, i) {
                           if (i >= shown.length) return const Center(child: CupertinoActivityIndicator(radius: 12));
@@ -323,7 +381,14 @@ class _GalleryPageState extends State<GalleryPage> {
                 crossAxisCount: UiLayout.current.galleryColumns,
                 mainAxisSpacing: 14,
                 crossAxisSpacing: 12,
-                childAspectRatio: UiLayout.current.galleryColumns == 1 ? .68 : 3 / 4 / 1.42,
+                mainAxisExtent: mediaGridMainAxisExtent(
+                  context,
+                  columns: UiLayout.current.galleryColumns,
+                  imageAspect: 3 / 4,
+                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
+                  crossAxisSpacing: 12,
+                  contentHeight: 56,
+                ),
               ),
               itemBuilder: (_, i) {
                 final g = _items[i];
@@ -481,7 +546,19 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
             sliver: SliverGrid(
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, mainAxisSpacing: 10, crossAxisSpacing: 10, childAspectRatio: 3 / 4),
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                mainAxisSpacing: 10,
+                crossAxisSpacing: 10,
+                mainAxisExtent: mediaGridMainAxisExtent(
+                  context,
+                  columns: 2,
+                  imageAspect: 3 / 4,
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 0),
+                  crossAxisSpacing: 10,
+                  contentHeight: 0,
+                ),
+              ),
               delegate: SliverChildBuilderDelegate(
                 (_, i) => InkWell(
                   onTap: () => _open(i),

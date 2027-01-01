@@ -40,8 +40,63 @@ class _SearchPageState extends State<SearchPage> {
     if (mounted) setState(() {});
   }
 
+  List<Map<String, dynamic>> _normalizeSourceRows(List<Map<String, dynamic>> rows) {
+    final out = <Map<String, dynamic>>[];
+    final seen = <String>{};
+    for (final x in rows) {
+      if (x['enabled'] == false) continue;
+      final rawKey = '${x['key'] ?? ''}'.trim();
+      final key = canonicalSrc(rawKey);
+      if (key.isEmpty || !seen.add(key)) continue;
+      final name = '${x['name'] ?? ''}'.trim();
+      out.add({'key': key, 'searchKey': rawKey.isEmpty ? key : rawKey, 'name': name.isEmpty ? key : name, 'enabled': true});
+    }
+    return out;
+  }
+
   Future<void> _loadSources() async {
-    final s = await MediaHubApi.instance.searchSources();
+    // v5.6: 搜索源 = /api/s/ui 的启用源 ∩ /api/search/sources 的搜索能力清单，
+    // 避免把 cos/dy/local/gal/av591 等不可搜索源塞进全站搜索并发拖慢；
+    // 展示/选择 key 统一 canonicalSrc 归一（t98 → 98t），请求 /api/s/search 仍用搜索清单的原始 key。
+    // 任一接口失败回退 searchSources 过滤 enabled。
+    var s = <Map<String, dynamic>>[];
+    try {
+      final results = await Future.wait<dynamic>([
+        MediaHubApi.instance.fetchUiSources(),
+        MediaHubApi.instance.searchSources(),
+      ]);
+      final defs = results[0] as List<SourceDef>;
+      final searchRows = (results[1] as List)
+          .whereType<Map>()
+          .map((e) => e.cast<String, dynamic>())
+          .toList();
+      final searchNorm = _normalizeSourceRows(searchRows);
+      final byCanon = {for (final m in searchNorm) '${m['key']}': m};
+      final out = <Map<String, dynamic>>[];
+      final seen = <String>{};
+      for (final d in defs) {
+        final key = canonicalSrc(d.key.trim());
+        final hit = byCanon[key];
+        if (key.isEmpty || hit == null || !seen.add(key)) continue;
+        out.add({
+          'key': key,
+          'searchKey': '${hit['searchKey'] ?? key}',
+          'name': d.name.isNotEmpty ? d.name : '${hit['name'] ?? key}',
+          'enabled': true,
+        });
+      }
+      s = out;
+    } catch (_) {
+      s = const [];
+    }
+    if (s.isEmpty) {
+      try {
+        final fallback = await MediaHubApi.instance.searchSources();
+        s = _normalizeSourceRows(fallback);
+      } catch (_) {
+        s = const [];
+      }
+    }
     if (!mounted) return;
     setState(() {
       _sources = s;
@@ -49,6 +104,19 @@ class _SearchPageState extends State<SearchPage> {
         _src = '${_sources.first['key']}';
       }
     });
+  }
+
+  String _searchKeyFor(String src) {
+    // 98堂：/api/s/search 用 98t 返回结果多一倍且带封面（t98 兼容别名只剩部分且无封面），
+    // 展示 key 与请求 key 统一用 98t。
+    if (src == '98t') return '98t';
+    for (final x in _sources) {
+      if ('${x['key']}' == src) {
+        final k = '${x['searchKey'] ?? ''}'.trim();
+        return k.isEmpty ? src : k;
+      }
+    }
+    return src;
   }
 
   Future<void> _run() async {
@@ -65,7 +133,7 @@ class _SearchPageState extends State<SearchPage> {
       if (_src == 'all') {
         final keys = _sources.map((x) => '${x['key']}').where((k) => k.isNotEmpty).toList();
         final lists = await Future.wait(keys.map((k) async {
-          try { return await MediaHubApi.instance.search(k, q); } catch (_) { return <MediaItem>[]; }
+          try { return await MediaHubApi.instance.search(_searchKeyFor(k), q); } catch (_) { return <MediaItem>[]; }
         }));
         final seen = <String>{}; rows = [];
         for (var li = 0; li < lists.length; li++) {
@@ -77,14 +145,17 @@ class _SearchPageState extends State<SearchPage> {
           }
         }
       } else {
-        rows = await MediaHubApi.instance.search(_src, q);
+        rows = await MediaHubApi.instance.search(_searchKeyFor(_src), q);
       }
+      if (!mounted || seq != _seq) return;
+      final bans = await MediaHubApi.instance.tasteBans();
       if (!mounted || seq != _seq) return;
       // 统一源 key：/api/search/sources 和 /api/s/search 对 98堂 用的是 t98，
       // 客户端/详情接口认的是 98t；否则 src 对不上导致详情/封面/路由全错。
       final normalized = <MediaItem>[];
       for (final r in rows) {
         final canon = canonicalSrc(r.src.isNotEmpty ? r.src : (_src == 'all' ? '' : _src));
+        if (bans.contains('$canon/${r.id}')) continue;
         normalized.add(canon != r.src ? r.withSrc(canon) : r);
       }
       setState(() {
@@ -138,7 +209,8 @@ class _SearchPageState extends State<SearchPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return AppStatusBar(
+      child: Scaffold(
       backgroundColor: AppColors.bg,
       body: SafeArea(
         child: Column(
@@ -220,7 +292,14 @@ class _SearchPageState extends State<SearchPage> {
                                 crossAxisCount: UiLayout.current.videoColumns,
                                 mainAxisSpacing: 14,
                                 crossAxisSpacing: 12,
-                                childAspectRatio: UiLayout.current.videoColumns == 1 ? 1.35 : (16 / 9) / 1.68,
+                                mainAxisExtent: mediaGridMainAxisExtent(
+                                  context,
+                                  columns: UiLayout.current.videoColumns,
+                                  imageAspect: 16 / 9,
+                                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 28),
+                                  crossAxisSpacing: 12,
+                                  contentHeight: 66,
+                                ),
                               ),
                               itemBuilder: (_, i) {
                                 final it = _items[i];
@@ -235,6 +314,7 @@ class _SearchPageState extends State<SearchPage> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

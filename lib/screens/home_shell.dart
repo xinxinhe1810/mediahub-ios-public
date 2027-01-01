@@ -133,7 +133,9 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return AppStatusBar(
+      light: _tab == 0,
+      child: Scaffold(
       body: SwipeFollowPane(
         canSwipePrev: _tab > 0 && _tab <= 3,
         canSwipeNext: _tab >= 0 && _tab < 3,
@@ -172,6 +174,7 @@ class _HomeShellState extends State<HomeShell> {
             BottomNavigationBarItem(icon: Icon(Icons.person_outline), label: '我的'),
           ],
         ),
+      ),
       ),
     );
   }

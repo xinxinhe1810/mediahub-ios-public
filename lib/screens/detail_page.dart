@@ -560,7 +560,8 @@ class _DetailPageState extends State<DetailPage> {
     // 纯图集（无视频、未锁定/未下架）：显示「图集 N 张」，不显示播放按钮
     final pureGallery = d != null && d.imgs.isNotEmpty && !d.playable && !d.blocked;
     final canPlay = d != null && d.playable && !d.blocked;
-    return Scaffold(
+    return AppStatusBar(
+      child: Scaffold(
       backgroundColor: AppColors.bg,
       body: Stack(
         children: [
@@ -1126,6 +1127,7 @@ class _DetailPageState extends State<DetailPage> {
         ),
       ),
         ],
+      ),
       ),
     );
   }

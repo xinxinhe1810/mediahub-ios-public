@@ -9,8 +9,7 @@ import '../widgets/download_job_row.dart';
 import '../widgets/privacy_eye.dart';
 import '../widgets/route_image.dart';
 import 'author_gallery_pages.dart';
-import 'board98_page.dart';
-import 'detail_page.dart';
+import 'favorites_page.dart';
 import 'profile_page.dart';
 
 class MePage extends StatefulWidget {
@@ -24,6 +23,7 @@ class _MePageState extends State<MePage> {
   static const _tabs = [['like', '喜欢'], ['sub', '追更'], ['follow', '关注'], ['download', '下载']];
   String _tab = 'like';
   bool _loading = false;
+  bool _error = false;
   List<Map<String, dynamic>> _rows = const [];
 
   @override
@@ -32,33 +32,44 @@ class _MePageState extends State<MePage> {
     _load();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _rows = const [];
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = false;
+        _rows = const [];
+      });
+    }
+    final tab = _tab;
     try {
-      if (_tab == 'like') {
+      if (tab == 'like') {
         final r = await MediaHubApi.instance.tasteList('like', size: 60);
-        if (!mounted) return;
+        if (!mounted || tab != _tab) return;
         setState(() {
           _rows = r.items;
           _loading = false;
+          _error = false;
         });
         return;
       }
       List<Map<String, dynamic>> rows;
-      if (_tab == 'sub') rows = await MediaHubApi.instance.subs();
-      else if (_tab == 'follow') rows = await MediaHubApi.instance.followList();
+      if (tab == 'sub') rows = await MediaHubApi.instance.subs();
+      else if (tab == 'follow') rows = await MediaHubApi.instance.followList();
       else rows = await MediaHubApi.instance.jobs();
-      if (!mounted) return;
-      if (_tab == 'follow') rows = rows.where((r) => int.tryParse('${r['enabled'] ?? 1}') != 0).toList();
+      if (!mounted || tab != _tab) return;
+      if (tab == 'follow') rows = rows.where((r) => int.tryParse('${r['enabled'] ?? 1}') != 0).toList();
       setState(() {
         _rows = rows;
         _loading = false;
+        _error = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (!mounted || tab != _tab) return;
+      setState(() {
+        _loading = false;
+        // 静默刷新失败保留旧列表，不清空页面；没有旧数据时才显示失败态
+        if (!silent || _rows.isEmpty) _error = true;
+      });
     }
   }
 
@@ -68,7 +79,7 @@ class _MePageState extends State<MePage> {
   }
 
   MediaItem _itemOf(Map<String, dynamic> r) {
-    final id = '${r['id'] ?? r['vid'] ?? ''}';
+    final id = tasteEntryId(r);
     final src = canonicalSrc('${r['src'] ?? ''}');
     final title = '${r['title'] ?? id}';
     final sub = _tab == 'sub'
@@ -107,47 +118,15 @@ class _MePageState extends State<MePage> {
   }
 
   Future<void> _open(Map<String, dynamic> r) async {
-    final it = _itemOf(r);
-    if (it.id.isEmpty || it.src.isEmpty) return;
-    if (it.src == 'gal') {
-      final gid = int.tryParse(it.id) ?? 0;
-      if (gid > 0) {
-        int cnt = int.tryParse('${r['count'] ?? 0}') ?? 0;
-        if (cnt <= 0) {
-          try {
-            final all = await MediaHubApi.instance.galList();
-            final hit = all.firstWhere((e) => '${e['id']}' == '$gid', orElse: () => const {});
-            cnt = int.tryParse('${hit['count'] ?? 0}') ?? 0;
-          } catch (_) {}
-        }
-        if (!mounted) return;
-        Navigator.of(context).push(CupertinoPageRoute(builder: (_) => GalleryDetailPage(gid: gid, name: it.title, count: cnt)));
-        return;
-      }
-    }
-    if (it.src == '98t') {
-      if (it.id.isNotEmpty) {
-        Navigator.of(context).push(CupertinoPageRoute(builder: (_) => Thread98Page(tid: it.id, title: it.title)));
-        return;
-      }
-    }
-    final src = findSource(it.src) ??
-        SourceDef(
-          key: it.src,
-          name: _srcName(it.src),
-          group: '其他',
-          desc: '',
-          layout: 'poster',
-          ratio: 'video',
-          actions: const [],
-          tabs: const [TabDef('new', '最新')],
-        );
-    Navigator.of(context).push(CupertinoPageRoute(builder: (_) => DetailPage(source: src, item: it)));
+    // 与 FavoritesPage 共用路由解析：url 优先（98t/gal/?ep=N），src/id 为空但有 url 也能跳。
+    await openTasteEntry(context, r);
+    if (mounted) await _load(silent: true);
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return AppStatusBar(
+      child: Scaffold(
       backgroundColor: AppColors.bg,
       body: SafeArea(
         bottom: false,
@@ -212,7 +191,23 @@ class _MePageState extends State<MePage> {
             Expanded(
               child: _loading
                   ? const Center(child: CupertinoActivityIndicator(radius: 14))
-                  : _rows.isEmpty
+                  : _error
+                      ? Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Text('加载失败，请稍后重试', style: TextStyle(fontSize: 12, color: AppColors.text2)),
+                              const SizedBox(height: 10),
+                              CupertinoButton.filled(
+                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                                color: AppColors.brand,
+                                onPressed: _load,
+                                child: const Text('重试', style: TextStyle(fontSize: 12)),
+                              ),
+                            ],
+                          ),
+                        )
+                      : _rows.isEmpty
                       ? Center(
                           child: Text(
                             _tab == 'like'
@@ -229,12 +224,19 @@ class _MePageState extends State<MePage> {
                           ? GridView.builder(
                               padding: const EdgeInsets.fromLTRB(14, 14, 14, 28),
                               itemCount: _rows.length,
-                              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                                 crossAxisCount: 2,
                                 mainAxisSpacing: 14,
                                 crossAxisSpacing: 12,
-                                // v4.2: 我的喜欢属于非单源混排，统一 3:4 竖卡避免同行留白
-                                childAspectRatio: (3 / 4) / 1.42,
+                                // v5.6: 按列宽 × 3:4 + 标题区高度计算，避免溢出
+                                mainAxisExtent: mediaGridMainAxisExtent(
+                                  context,
+                                  columns: 2,
+                                  imageAspect: 3 / 4,
+                                  padding: const EdgeInsets.fromLTRB(14, 14, 14, 28),
+                                  crossAxisSpacing: 12,
+                                  contentHeight: 54,
+                                ),
                               ),
                               itemBuilder: (_, i) {
                                 final it = _itemOf(_rows[i]);
@@ -336,6 +338,7 @@ class _MePageState extends State<MePage> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../player/mh_video.dart';
 
 import '../api/mediahub_api.dart';
@@ -13,6 +14,14 @@ import '../widgets/route_image.dart';
 import '../widgets/media_card.dart';
 import '../widgets/privacy_eye.dart';
 import 'detail_page.dart';
+import 'global_feed_page.dart' show galleryItemHint, unplayableDetailHint;
+
+/// 直连失败回退地址：走 m3u8 端点时显式 force_proxy=1，避免后端又分回直连形成死循环。
+String dyFeedFallbackPlayUrl(String src, String id, {int ep = 1}) {
+  final fallback = MediaHubApi.playUrl(src, id, ep: ep);
+  if (!fallback.contains('/api/s/m3u8')) return fallback;
+  return '$fallback${fallback.contains('?') ? '&' : '?'}force_proxy=1';
+}
 
 class DyFeedPage extends StatefulWidget {
   final SourceDef source;
@@ -41,6 +50,8 @@ class _DyFeedPageState extends State<DyFeedPage> {
   final Map<int, MhVideoController> _controllers = {};
   final Set<int> _loading = {};
   final Set<int> _liked = {};
+  final Set<int> _nonPlayable = {};
+  final Map<int, String> _nonPlayableHint = {};
 
   @override
   void initState() {
@@ -68,6 +79,7 @@ class _DyFeedPageState extends State<DyFeedPage> {
 
   Future<void> _ensure(int i, {bool play = false}) async {
     if (i < 0 || i >= widget.items.length) return;
+    if (_nonPlayable.contains(i)) return;
     if (Privacy.enabled.value && _controllers[i] == null) return;
     var c = _controllers[i];
     if (c == null) {
@@ -75,7 +87,17 @@ class _DyFeedPageState extends State<DyFeedPage> {
       _loading.add(i);
       try {
         final it = widget.items[i];
+        final pre = galleryItemHint(it);
+        if (pre != null) {
+          if (mounted) setState(() { _nonPlayable.add(i); _nonPlayableHint[i] = pre; });
+          return;
+        }
         final d = await MediaHubApi.instance.detail(widget.source.key, it.id);
+        final hint = unplayableDetailHint(d);
+        if (hint != null) {
+          if (mounted) setState(() { _nonPlayable.add(i); _nonPlayableHint[i] = hint; });
+          return;
+        }
         final vid = d.id.isNotEmpty ? d.id : it.id;
         final epNo = d.eps.isNotEmpty && d.eps.first.ep > 0 ? d.eps.first.ep : 1;
         final info = await MediaHubApi.instance.playInfo(widget.source.key, vid, ep: epNo);
@@ -84,7 +106,9 @@ class _DyFeedPageState extends State<DyFeedPage> {
           await created.initialize();
         } catch (_) {
           if (info.route == 'proxy') rethrow;
-          final fallback = MediaHubApi.playUrl(widget.source.key, vid, ep: epNo);
+          // 回退裸 m3u8 前再次确认详情可播（图集/被限制条目不得回退去播）
+          if (d.blocked || !d.playable) return;
+          final fallback = dyFeedFallbackPlayUrl(widget.source.key, vid, ep: epNo);
           var switched = false;
           try {
             await created.openUrl(fallback, newHeaders: const {});
@@ -180,7 +204,13 @@ class _DyFeedPageState extends State<DyFeedPage> {
               total: widget.items.length,
               controller: _controllers[i],
               liked: _liked.contains(i),
+              nonPlayable: _nonPlayable.contains(i),
+              nonPlayableHint: _nonPlayableHint[i],
               onTap: () async {
+                if (_nonPlayable.contains(i)) {
+                  _openDetail(i);
+                  return;
+                }
                 final c = _controllers[i];
                 if (c != null && c.value.isInitialized) {
                   if (c.value.isPlaying) {
@@ -220,7 +250,10 @@ class _DyFeedPageState extends State<DyFeedPage> {
       ],
     );
     if (widget.embedded) return content;
-    return Scaffold(backgroundColor: Colors.black, body: content);
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: AppStatusBarStyle.light,
+      child: Scaffold(backgroundColor: Colors.black, body: content),
+    );
   }
 
   void _openDetail(int i) {
@@ -239,6 +272,8 @@ class _FeedPage extends StatelessWidget {
   final int total;
   final MhVideoController? controller;
   final bool liked;
+  final bool nonPlayable;
+  final String? nonPlayableHint;
   final VoidCallback onTap;
   final VoidCallback onDoubleTap;
   final VoidCallback onLongPressStart;
@@ -253,6 +288,8 @@ class _FeedPage extends StatelessWidget {
     required this.total,
     required this.controller,
     required this.liked,
+    this.nonPlayable = false,
+    this.nonPlayableHint,
     required this.onTap,
     required this.onDoubleTap,
     required this.onLongPressStart,
@@ -303,7 +340,7 @@ class _FeedPage extends StatelessWidget {
               ),
             ),
           ),
-          if (!playing)
+          if (!playing && !nonPlayable)
             Center(
               child: InkWell(
                 onTap: onRetry,
@@ -313,6 +350,27 @@ class _FeedPage extends StatelessWidget {
                   height: 62,
                   decoration: const BoxDecoration(color: Color(0x77FFFFFF), shape: BoxShape.circle),
                   child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 36),
+                ),
+              ),
+            ),
+          if (nonPlayable)
+            Center(
+              child: Container(
+                key: const ValueKey('dy-nonplayable-hint'),
+                margin: const EdgeInsets.symmetric(horizontal: 34),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xAA000000),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0x33FFFFFF)),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.photo_library_outlined, color: Colors.white70, size: 28),
+                    const SizedBox(height: 6),
+                    Text(nonPlayableHint ?? '图集内容 · 点击查看详情', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600)),
+                  ],
                 ),
               ),
             ),

@@ -11,9 +11,26 @@ class SourceCatBar extends StatelessWidget {
   final Set<String> selected;
   final ValueChanged<Set<String>> onChanged;
 
-  const SourceCatBar({super.key, required this.cats, required this.selected, required this.onChanged});
+  /// v5.6: 单选语义（tx 等 catQuery 只带一个 id 的源）：点新项替换旧项，再点已选项取消回全部。
+  final bool singleSelect;
+
+  const SourceCatBar({
+    super.key,
+    required this.cats,
+    required this.selected,
+    required this.onChanged,
+    this.singleSelect = false,
+  });
 
   void _toggle(Set<String> base, String name, ValueChanged<Set<String>> emit) {
+    if (singleSelect) {
+      if (base.contains(name)) {
+        emit(<String>{});
+      } else {
+        emit(<String>{name});
+      }
+      return;
+    }
     final next = Set<String>.from(base);
     if (!next.add(name)) next.remove(name);
     emit(next);
@@ -61,7 +78,15 @@ class SourceCatBar extends StatelessWidget {
                             key: ValueKey('cat-option-${c.name}'),
                             borderRadius: BorderRadius.circular(10),
                             onTap: () => setSheet(() {
-                              if (!temp.add(c.name)) temp.remove(c.name);
+                              if (singleSelect) {
+                                if (temp.contains(c.name)) {
+                                  temp = <String>{};
+                                } else {
+                                  temp = <String>{c.name};
+                                }
+                              } else if (!temp.add(c.name)) {
+                                temp.remove(c.name);
+                              }
                             }),
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
@@ -91,7 +116,14 @@ class SourceCatBar extends StatelessWidget {
                     key: const ValueKey('cat-filter-apply'),
                     onPressed: () => Navigator.pop(ctx, temp),
                     style: FilledButton.styleFrom(backgroundColor: AppColors.brand, minimumSize: const Size.fromHeight(44)),
-                    child: Text(temp.isEmpty ? '不筛选（全部）' : '应用筛选（已选 ${temp.length}）', style: const TextStyle(fontWeight: FontWeight.w600)),
+                    child: Text(
+                      temp.isEmpty
+                          ? '不筛选（全部）'
+                          : singleSelect
+                              ? '应用筛选（已选 1）'
+                              : '应用筛选（已选 ${temp.length}）',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
                   ),
                 ),
               ],

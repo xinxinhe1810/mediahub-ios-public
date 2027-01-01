@@ -53,13 +53,17 @@ class CatBar extends StatelessWidget {
             borderRadius: BorderRadius.circular(999),
             border: Border.all(color: on ? AppColors.brand : AppColors.border),
           ),
-          child: Text(
-            item.label,
-            maxLines: 1,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: on ? FontWeight.w700 : FontWeight.w600,
-              color: on ? Colors.white : AppColors.text2,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 160),
+            child: Text(
+              item.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: on ? FontWeight.w700 : FontWeight.w600,
+                color: on ? Colors.white : AppColors.text2,
+              ),
             ),
           ),
         ),

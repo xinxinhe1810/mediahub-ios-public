@@ -3,8 +3,9 @@ import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
-import '../widgets/privacy_eye.dart';
 import '../api/mediahub_api.dart';
+import '../theme/tokens.dart';
+import '../widgets/privacy_eye.dart';
 
 class ImageViewerPage extends StatefulWidget {
   /// 测试/诊断：每次发起图片请求时回调（kind: thumb | orig）。
@@ -89,7 +90,9 @@ class _ImageViewerPageState extends State<ImageViewerPage> with SingleTickerProv
   Widget build(BuildContext context) {
     final drag = _dragDown.clamp(0.0, 520.0);
     final bgAlpha = (1.0 - (drag / 420.0)).clamp(0.0, 1.0);
-    return Scaffold(
+    return AppStatusBar(
+      light: true,
+      child: Scaffold(
       backgroundColor: Colors.transparent,
       body: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -216,6 +219,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> with SingleTickerProv
           ],
         ),
         ),
+      ),
       ),
     );
   }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/cupertino.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../player/local_hls_proxy.dart';
 import '../player/mh_video.dart';
 import '../services/route_prefs.dart';
@@ -56,6 +57,9 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
   final Map<int, bool> _controllerProxy = {};
   final Set<int> _retrying = {};
   final Map<int, int> _retryCount = {};
+  /// 图集/不可播条目：不解析 playInfo、不建控制器，只展示提示并可进详情。
+  final Set<int> _nonPlayable = {};
+  final Map<int, String> _nonPlayableHint = {};
   int _prefetchGen = 0;
   // ---- v4.6 下一条真预加载：同一时刻只保留 1 个已初始化的静音控制器 ----
   int? _preloadIndex;
@@ -176,6 +180,8 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
         _end = false;
         _routeTag.clear();
         _notice.clear();
+        _nonPlayable.clear();
+        _nonPlayableHint.clear();
       });
     } else {
       setState(() => _loadingMore = true);
@@ -215,6 +221,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
 
   Future<_Prepared?> _prepare(int i, {bool? forceProxy, bool forceDirect = false}) {
     if (i < 0 || i >= _items.length) return Future.value(null);
+    if (_nonPlayable.contains(i)) return Future.value(null);
     final fp = forceProxy ?? _preferProxy.contains(i);
     final cache = fp ? _preparedProxy : _prepared;
     final pendingMap = fp ? _prepFuturesProxy : _prepFutures;
@@ -226,14 +233,24 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
     pendingMap[i] = fut;
     fut.whenComplete(() {
       if (pendingMap[i] == fut) pendingMap.remove(i);
-    });
+    }).ignore();
     return fut;
   }
 
   Future<_Prepared?> _doPrepare(int i, bool forceProxy, bool forceDirect) async {
     final it = _items[i];
     try {
+      final preHint = galleryItemHint(it);
+      if (preHint != null) {
+        _markNonPlayable(i, preHint);
+        return null;
+      }
       final d = await MediaHubApi.instance.detail(it.src, it.id);
+      final detailHint = unplayableDetailHint(d);
+      if (detailHint != null) {
+        _markNonPlayable(i, detailHint);
+        return null;
+      }
       final vid = d.id.isNotEmpty ? d.id : it.id;
       final epNo = d.eps.isNotEmpty && d.eps.first.ep > 0 ? d.eps.first.ep : 1;
       final info = await MediaHubApi.instance.playInfo(it.src, vid,
@@ -252,6 +269,16 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
     } catch (_) {
       return null;
     }
+  }
+
+  void _markNonPlayable(int i, String hint) {
+    if (!mounted) return;
+    setState(() {
+      _nonPlayable.add(i);
+      _nonPlayableHint[i] = hint;
+      _notice.remove(i);
+      _routeTag.remove(i);
+    });
   }
 
   Future<void> _warmFirstSegment(PlayInfo info) async {
@@ -444,6 +471,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
 
   Future<void> _ensure(int i, {bool play = false}) async {
     if (i < 0 || i >= _items.length) return;
+    if (_nonPlayable.contains(i)) return;
     final src = _items[i].src;
     var fp = _preferProxy.contains(i);
     final manual = RoutePrefs.videoSync(src) ?? await RoutePrefs.manualVideo(src);
@@ -479,6 +507,10 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
         if (mounted) setState(() => _notice[i] = '解析播放线路中…');
         final it = _items[i];
         final p = await _prepare(i, forceProxy: fp, forceDirect: forceDirect);
+        if (_nonPlayable.contains(i)) {
+          if (mounted) setState(() => _notice.remove(i));
+          return;
+        }
         if (p == null) throw Exception('prepare failed');
         final info = p.info;
         final t0 = DateTime.now();
@@ -686,10 +718,14 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
 
   Future<void> _openFullscreen(int i) async {
     if (i < 0 || i >= _items.length) return;
+    if (_nonPlayable.contains(i)) {
+      _openDetail(_items[i]);
+      return;
+    }
     final it = _items[i];
     final c = _controllers[i];
     final p = _prepared[i] ?? _preparedProxy[i];
-    final url = p?.info.url ?? MediaHubApi.playUrl(it.src, it.id);
+    final url = p?.info.url ?? feedFallbackPlayUrl(it.src, it.id);
     final pos = (c != null && c.value.isInitialized) ? c.value.position : Duration.zero;
     _pauseAllExcept(-1);
     _wasPlayingBeforeHide = true;
@@ -796,7 +832,7 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    final scaffold = Scaffold(
       backgroundColor: Colors.black,
       body: Stack(
         children: [
@@ -836,7 +872,13 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
                 privacy: priv,
                 routeTag: _routeTag[i],
                 notice: _notice[i],
+                nonPlayable: _nonPlayable.contains(i),
+                nonPlayableHint: _nonPlayableHint[i],
                 onTap: () async {
+                  if (_nonPlayable.contains(i)) {
+                    _openDetail(_items[i]);
+                    return;
+                  }
                   final c = _controllers[i];
                   if (c != null && c.value.isInitialized) {
                     if (c.value.isPlaying) {
@@ -884,6 +926,10 @@ class _GlobalFeedPageState extends State<GlobalFeedPage> with WidgetsBindingObse
         ],
       ),
     );
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: AppStatusBarStyle.light,
+      child: scaffold,
+    );
   }
 
   Widget _topBtn(IconData icon, String label, VoidCallback? onTap) {
@@ -921,6 +967,8 @@ class _FeedSlide extends StatelessWidget {
   final bool privacy;
   final String? routeTag;
   final String? notice;
+  final bool nonPlayable;
+  final String? nonPlayableHint;
   final VoidCallback onTap;
   final VoidCallback onDoubleTap;
   final VoidCallback onToggleLike;
@@ -940,6 +988,8 @@ class _FeedSlide extends StatelessWidget {
     this.privacy = false,
     this.routeTag,
     this.notice,
+    this.nonPlayable = false,
+    this.nonPlayableHint,
     required this.onTap,
     required this.onDoubleTap,
     required this.onToggleLike,
@@ -1047,7 +1097,7 @@ class _FeedSlide extends StatelessWidget {
                 ],
               ),
             ),
-          if (!playing)
+          if (!playing && !nonPlayable)
             Center(
               child: InkWell(
                 onTap: onRetry,
@@ -1060,19 +1110,48 @@ class _FeedSlide extends StatelessWidget {
                 ),
               ),
             ),
+          if (nonPlayable)
+            Center(
+              child: Container(
+                key: const ValueKey('feed-nonplayable-hint'),
+                margin: const EdgeInsets.symmetric(horizontal: 34),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xAA000000),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0x33FFFFFF)),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.photo_library_outlined, color: Colors.white70, size: 28),
+                    const SizedBox(height: 6),
+                    Text(
+                      nonPlayableHint ?? '图集内容 · 点击查看详情',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           Positioned(
             right: 12,
             bottom: 118,
             child: Column(
               children: [
-                _sideAction(muted ? Icons.volume_off_rounded : Icons.volume_up_rounded, muted ? '静音' : '有声', Colors.white, onTap: onToggleMute, showLabel: !playing),
-                const SizedBox(height: 16),
+                if (!nonPlayable) ...[
+                  _sideAction(muted ? Icons.volume_off_rounded : Icons.volume_up_rounded, muted ? '静音' : '有声', Colors.white, onTap: onToggleMute, showLabel: !playing),
+                  const SizedBox(height: 16),
+                ],
                 _sideAction(Icons.favorite_rounded, liked ? '已喜欢' : '喜欢', liked ? AppColors.accent : Colors.white, onTap: onToggleLike, showLabel: !playing),
                 const SizedBox(height: 16),
-                _sideAction(Icons.swap_horiz_rounded, '线路', Colors.white, onTap: onSwitchRoute, showLabel: !playing),
-                const SizedBox(height: 16),
-                _sideAction(Icons.fullscreen_rounded, '全屏', Colors.white, onTap: onFullscreen, key: const ValueKey('feed-fullscreen-btn'), showLabel: !playing),
-                const SizedBox(height: 16),
+                if (!nonPlayable) ...[
+                  _sideAction(Icons.swap_horiz_rounded, '线路', Colors.white, onTap: onSwitchRoute, showLabel: !playing),
+                  const SizedBox(height: 16),
+                  _sideAction(Icons.fullscreen_rounded, '全屏', Colors.white, onTap: onFullscreen, key: const ValueKey('feed-fullscreen-btn'), showLabel: !playing),
+                  const SizedBox(height: 16),
+                ],
                 _sideAction(Icons.info_outline_rounded, '详情', Colors.white, onTap: onDetail, showLabel: !playing),
               ],
             ),
@@ -1105,7 +1184,10 @@ class _FeedSlide extends StatelessWidget {
                       // 播放时不显示操作提示（v4.9）
                       if (!playing) ...[
                         const SizedBox(height: 8),
-                        const Text('上滑下一条 · 左右滑切换 · 轻点暂停 · 双击喜欢', style: TextStyle(color: Colors.white38, fontSize: 10)),
+                        Text(
+                          nonPlayable ? '轻点查看详情 · 双击喜欢' : '上滑下一条 · 左右滑切换 · 轻点暂停 · 双击喜欢',
+                          style: const TextStyle(color: Colors.white38, fontSize: 10),
+                        ),
                       ],
                     ],
                   ),
@@ -1336,6 +1418,40 @@ class _Prepared {
   final PlayInfo info;
   const _Prepared({required this.it, required this.vid, required this.epNo, required this.info});
 }
+
+/// 全屏回退地址：没有预解析结果时用裸 playUrl；走 m3u8 端点时显式 force_proxy=1
+/// （与 PlayerPage 回落一致），避免后端又分回直连形成死循环。
+String feedFallbackPlayUrl(String src, String id) {
+  final url = MediaHubApi.playUrl(src, id);
+  if (!url.contains('/api/s/m3u8')) return url;
+  return '$url${url.contains('?') ? '&' : '?'}force_proxy=1';
+}
+
+/// 列表项本身标记图集/图文（非视频）时直接判定不可播。
+String? galleryItemHint(MediaItem it) {
+  final k = '${it.type} ${it.kind}'.toLowerCase();
+  if (RegExp(r'gallery|album|photo|\bimage\b|图集').hasMatch(k)) {
+    return '图集内容 · 点击查看详情';
+  }
+  return null;
+}
+
+/// 详情返回图集/不可播/被限制时，不解析 playInfo、不建控制器。
+/// 注意：fetching/transient/retryable 属于暂时态，不能永久锁成不可播，要保留重试。
+String? unplayableDetailHint(MediaDetail d) {
+  final transient = d.fetching || d.transient || d.retryable;
+  // 真实不可播：下架(offline)/付费(paid)，或明确 playable=false 且非暂时态。
+  final permanent = d.offline || d.paidVideo || (!d.playable && !transient);
+  if (!permanent) {
+    if (!transient && d.eps.isEmpty && d.imgs.isNotEmpty) return '图集内容 · 点击查看详情';
+    return null;
+  }
+  if (d.imgs.isNotEmpty && d.eps.isEmpty && !d.offline && !d.paid) return '图集内容 · 点击查看详情';
+  final msg = d.notice.isNotEmpty ? d.notice : d.unplayableReason;
+  if (msg.isNotEmpty) return '$msg · 点击查看详情';
+  return d.blocked ? '内容暂不可播 · 点击查看详情' : '不可播放 · 点击查看详情';
+}
+
 
 
 /// 推荐流手势判定（v4.3）：左右滑都进入详情，避免方向误判。

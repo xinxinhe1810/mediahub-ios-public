@@ -55,7 +55,6 @@ class _AggListPageState extends State<AggListPage> {
 
   String get _filterPrefKey => 'mh_agg_filter_${widget.kind}';
   int _gridCols = 2;
-  double _gridRatio = (16 / 9) / 1.68;
 
   /// 当前生效筛选：选了具体源时只保留 src: 属于当前源的条件。
   List<String> get _activeFilters {
@@ -345,14 +344,12 @@ class _AggListPageState extends State<AggListPage> {
     final layout = UiLayout.current;
     final cols = isPost ? layout.postColumns : (isImage ? layout.galleryColumns : layout.videoColumns);
     _gridCols = cols;
-    _gridRatio = cols == 1
-        ? (isImage || isPost ? .68 : 1.35)
-        : (isImage || isPost ? (3 / 4) / 1.42 : (16 / 9) / 1.68);
     final srcs = <String>[];
     for (final it in _items) { if (it.src.isNotEmpty && !srcs.contains(it.src)) srcs.add(it.src); }
     final activeFilters = _activeFilters;
     final shown = _srcFilter == null ? _items : _items.where((it) => it.src == _srcFilter).toList();
-    final body = Scaffold(
+    final body = AppStatusBar(
+      child: Scaffold(
       backgroundColor: AppColors.bg,
       body: SafeArea(
         bottom: false,
@@ -511,7 +508,14 @@ class _AggListPageState extends State<AggListPage> {
                                   crossAxisCount: _gridCols,
                                   mainAxisSpacing: isImage || isPost ? 10 : 14,
                                   crossAxisSpacing: isImage || isPost ? 8 : 12,
-                                  childAspectRatio: _gridRatio,
+                                  mainAxisExtent: mediaGridMainAxisExtent(
+                                    context,
+                                    columns: _gridCols,
+                                    imageAspect: isImage || isPost ? 3 / 4 : 16 / 9,
+                                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 32),
+                                    crossAxisSpacing: isImage || isPost ? 8 : 12,
+                                    contentHeight: 66,
+                                  ),
                                 ),
                                 itemBuilder: (_, i) {
                                   if (i >= shown.length) {
@@ -531,6 +535,7 @@ class _AggListPageState extends State<AggListPage> {
             ),
           ],
         ),
+      ),
       ),
     );
     return body;
