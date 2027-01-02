@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   unit-test:
@@ -76,6 +76,15 @@ jobs:
           name: MediaHub-iOS-unsigned
           path: MediaHub-iOS-unsigned.ipa
           retention-days: 30
+
+      - name: Publish IPA to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ios-build-${{ github.run_number }}
+          name: "MediaHub iOS build ${{ github.run_number }} (${{ github.sha }})"
+          prerelease: true
+          make_latest: false
+          files: MediaHub-iOS-unsigned.ipa
 
   ios-simulator-test:
     # 先出包再跑模拟器测试：macOS runner 紧张时避免测试占着 runner 让 build 排队
