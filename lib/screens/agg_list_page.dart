@@ -8,6 +8,7 @@ import '../models/models.dart';
 import '../theme/tokens.dart';
 import '../services/ui_layout.dart';
 import '../services/reason_text.dart';
+import '../services/agg_filter_codec.dart';
 import '../widgets/media_card.dart';
 import '../widgets/privacy_eye.dart';
 import '../widgets/top_tab_bar.dart';
@@ -55,11 +56,52 @@ class _AggListPageState extends State<AggListPage> {
   String get _filterPrefKey => 'mh_agg_filter_${widget.kind}';
   int _gridCols = 2;
 
-  /// 当前生效筛选：选了具体源时只保留 src: 属于当前源的条件。
-  List<String> get _activeFilters {
+  List<Map<String, dynamic>> _tabsForSrc(String src) {
+    for (final raw in _catalog) {
+      if ('${raw['src']}' != src) continue;
+      final t = raw['tabs'];
+      if (t is! List) return const [];
+      return t.whereType<Map>().map((e) => e.cast<String, dynamic>()).toList();
+    }
+    return const [];
+  }
+
+  List<String> _filtersForSrc(String src) =>
+      _filters.where((f) => AggFilterCodec.srcOf(f) == src).toList();
+
+  /// 当前源 chip 范围内已选条件（只用于角标/交互展示；不销毁其它源条件）。
+  List<String> get _scopedSelectedFilters =>
+      _srcFilter == null ? _filters : _filtersForSrc(_srcFilter!);
+
+  /// 选中具体源但该源没有已选二级条件时，按 catalog 合成该源范围条件，
+  /// 让后端直接返回该源内容，避免“无 f 混排请求 + 客户端过滤”只剩 1~2 条。
+  /// 若该源所有 tab 都带二级分类（如 tx 的 tag/actor），则展开到分类层，
+  /// 避免 tab 级缓存在后端 miss（后端 tab 级只读缓存列表）。
+  List<String> _sourceScopeFilters(String src) {
+    final tabs = _tabsForSrc(src);
+    if (tabs.isEmpty) return const [];
+    final allCats = tabs.every((t) => _tabCats(t).isNotEmpty);
+    final out = <String>{};
+    for (final t in tabs) {
+      final tabKey = '${t['key'] ?? ''}'.trim();
+      if (tabKey.isEmpty) continue;
+      if (!allCats) {
+        out.add(AggFilterEntry(src, tabKey).key);
+      } else {
+        for (final c in _tabCats(t)) {
+          out.add(AggFilterEntry(src, tabKey, cat: c['name']!).key);
+        }
+      }
+    }
+    return out.toList();
+  }
+
+  /// 实际发给 /api/agg/list 的 filters（多源/多分类并集；源 chip 只做请求范围）。
+  List<String> _requestFilters() {
     if (_srcFilter == null) return _filters;
-    final p = '$_srcFilter:';
-    return _filters.where((f) => f.startsWith(p)).toList();
+    final own = _filtersForSrc(_srcFilter!);
+    if (own.isNotEmpty) return own;
+    return _sourceScopeFilters(_srcFilter!);
   }
 
   Future<void> _saveFilters() async {
@@ -73,18 +115,12 @@ class _AggListPageState extends State<AggListPage> {
     } catch (_) {}
   }
 
-  /// 切换来源筛选（v5.1）：选具体源时移除其它源已选条件并写回；切回全部不恢复已移除条件。
-  Future<void> _setSourceFilter(String? key) async {
+  /// 切换来源 chip（v5.16）：只改变请求/展示范围，绝不销毁其它源已选条件；
+  /// 顶部源 chips 始终由 catalog 提供，切源不会把其它源藏掉。
+  void _setSourceFilter(String? key) {
     if (key == _srcFilter) return;
-    setState(() {
-      _srcFilter = key;
-      if (key != null) {
-        final p = '$key:';
-        _filters = _filters.where((f) => f.startsWith(p)).toList();
-      }
-    });
-    await _saveFilters();
-    if (mounted) _load(reset: true);
+    setState(() => _srcFilter = key);
+    _load(reset: true);
   }
 
   @override
@@ -134,13 +170,13 @@ class _AggListPageState extends State<AggListPage> {
       for (final t in (s['tabs'] is List ? s['tabs'] as List : const [])) {
         if (t is! Map) continue;
         final tabKey = '${t['key']}';
-        valid.add('$src:$tabKey');
+        valid.add(AggFilterEntry(src, tabKey).key);
         for (final c in _tabCats(t)) {
-          valid.add('$src:$tabKey:${c['name']}');
+          valid.add(AggFilterEntry(src, tabKey, cat: c['name']!).key);
         }
       }
     }
-    saved = saved.where(valid.contains).toList();
+    saved = saved.map((e) => e.trim()).where(valid.contains).toSet().toList();
     setState(() { _catalog = cat; _filters = saved; _filtersReady = true; });
     _load(reset: true);
   }
@@ -157,12 +193,14 @@ class _AggListPageState extends State<AggListPage> {
   }
 
   Future<void> _openFilters() async {
-    final active = _activeFilters;
-    var temp = List<String>.from(active);
+    if (!_filtersReady) return;
+    // v5.16: 面板始终基于全部 sources 的全部已选条件；源 chip 只是视图范围，
+    // 不裁剪也不覆盖其它源条件，反复打开/清空/切换不丢不串。
+    final temp = List<String>.from(_filters.toSet());
     var fq = '';
     final expanded = <String>{};
     if (_srcFilter != null) expanded.add(_srcFilter!);
-    for (final f in temp) { final i = f.indexOf(':'); if (i > 0) expanded.add(f.substring(0, i)); }
+    for (final f in temp) { final src = AggFilterCodec.srcOf(f); if (src.isNotEmpty) expanded.add(src); }
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -170,8 +208,6 @@ class _AggListPageState extends State<AggListPage> {
         final q = fq.trim().toLowerCase();
         final rows = <Map<String, dynamic>>[];
         for (final raw in _catalog) {
-          // 选中具体源时面板只列这个源的分类（搜索也不能搜出别的源）
-          if (_srcFilter != null && '${raw['src']}' != _srcFilter) continue;
           final s = Map<String, dynamic>.from(raw);
           final tabs = ((s['tabs'] is List) ? s['tabs'] as List : const []).whereType<Map>().map((t) => Map<String, dynamic>.from(t)).toList();
           final hay = '${s['name'] ?? ''} ${s['src'] ?? ''} ${tabs.map((t) => '${t['label'] ?? ''} ${t['key'] ?? ''} ${_tabCats(t).map((c) => c['name']).join(' ')}').join(' ')}'.toLowerCase();
@@ -226,7 +262,7 @@ class _AggListPageState extends State<AggListPage> {
                               total += 1;
                               if (t is Map) total += _tabCats(t).length;
                             }
-                            final sel = temp.where((f) => f.startsWith('$src:')).length;
+                            final sel = temp.where((f) => AggFilterCodec.srcOf(f) == src).length;
                             final open = q.isNotEmpty || expanded.contains(src);
                             return Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -253,7 +289,7 @@ class _AggListPageState extends State<AggListPage> {
                                         for (final t in tabs) ...[
                                           Builder(builder: (_) {
                                             final tabKey = '${t['key']}';
-                                            final tk = '$src:$tabKey';
+                                            final tk = AggFilterEntry(src, tabKey).key;
                                             final cats = _visibleCats(t);
                                             final tabSel = temp.contains(tk);
                                             return Column(
@@ -269,7 +305,8 @@ class _AggListPageState extends State<AggListPage> {
                                                       if (temp.contains(tk)) {
                                                         temp.remove(tk);
                                                       } else {
-                                                        temp.removeWhere((f) => f.startsWith('$tk:'));
+                                                        temp.removeWhere((f) =>
+                                                            AggFilterCodec.isUnderTab(AggFilterCodec.parse(f, _catalog), src, tabKey));
                                                         temp.add(tk);
                                                       }
                                                     }),
@@ -319,9 +356,9 @@ class _AggListPageState extends State<AggListPage> {
                                                           FilterChip(
                                                             key: ValueKey('agg-filter-cat-$src-$tabKey-${c['name']}'),
                                                             label: Text(c['name']!, style: const TextStyle(fontSize: 11)),
-                                                            selected: temp.contains('$tk:${c['name']}'),
+                                                            selected: temp.contains(AggFilterEntry(src, tabKey, cat: c['name']!).key),
                                                             onSelected: (v) => setSheet(() {
-                                                              final ck = '$tk:${c['name']}';
+                                                              final ck = AggFilterEntry(src, tabKey, cat: c['name']!).key;
                                                               if (v) {
                                                                 temp.remove(tk);
                                                                 if (!temp.contains(ck)) temp.add(ck);
@@ -357,15 +394,17 @@ class _AggListPageState extends State<AggListPage> {
                         onPressed: () async {
                           Navigator.pop(ctx);
                           setState(() {
-                            if (_srcFilter != null) {
-                              final p = '$_srcFilter:';
-                              _filters = temp.where((f) => f.startsWith(p)).toList();
-                            } else {
-                              _filters = temp;
+                            // 保留全部源/分类条件（并集）；不因当前源 chip 丢弃其它源
+                            _filters = temp.toSet().toList();
+                            // 若面板里选了其它源的条件，当前源 chip 只做视图范围会使其不生效，
+                            // 此时自动回到「全部来源」让多源并集真正生效（条件本身不丢）。
+                            if (_srcFilter != null &&
+                                _filters.any((f) => AggFilterCodec.srcOf(f) != _srcFilter)) {
+                              _srcFilter = null;
                             }
                           });
                           await _saveFilters();
-                          _load(reset: true);
+                          if (mounted) _load(reset: true);
                         },
                         child: Text(temp.isEmpty ? '显示全部内容' : '应用（${temp.length}）'),
                       ),
@@ -383,7 +422,20 @@ class _AggListPageState extends State<AggListPage> {
   @override
   void didUpdateWidget(covariant AggListPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.kind != widget.kind) _load(reset: true);
+    if (oldWidget.kind != widget.kind) {
+      // 切 kind 时 catalog / 持久化 key 都不同，必须整体重初始化，避免串用旧筛选。
+      _catalog = const [];
+      _filters = [];
+      _filtersReady = false;
+      _srcFilter = null;
+      _items.clear();
+      _loading = true;
+      _loadingMore = false;
+      _failed = false;
+      _end = false;
+      _page = 1;
+      _initFilters();
+    }
   }
 
   @override
@@ -406,6 +458,7 @@ class _AggListPageState extends State<AggListPage> {
       setState(() {
         _loading = true;
         _failed = false;
+        _loadingMore = false;
         _items.clear();
         _page = 1;
         _end = false;
@@ -414,7 +467,7 @@ class _AggListPageState extends State<AggListPage> {
       setState(() => _loadingMore = true);
     }
     try {
-      final af = _activeFilters;
+      final af = _requestFilters().toSet().toList();
       final r = await MediaHubApi.instance.aggList(_apiKind, page: _page, size: 24, filters: af.isEmpty ? null : af);
       if (!mounted || seq != _seq) return;
       final seen = _items.map((e) => '${e.src}/${e.id}').toSet();
@@ -476,10 +529,25 @@ class _AggListPageState extends State<AggListPage> {
     final layout = UiLayout.current;
     final cols = isPost ? layout.postColumns : (isImage ? layout.galleryColumns : layout.videoColumns);
     _gridCols = cols;
-    final srcs = <String>[];
-    for (final it in _items) { if (it.src.isNotEmpty && !srcs.contains(it.src)) srcs.add(it.src); }
-    final activeFilters = _activeFilters;
-    final shown = _srcFilter == null ? _items : _items.where((it) => it.src == _srcFilter).toList();
+    // v5.16: 顶部来源 chips 以 catalog 全量可选源为准（与 loading/items 解耦），
+    // 数据加载/切源/筛选只替换下面内容区，源 chips 不消失不重建。
+    final catalogSrcs = <String>[];
+    for (final s in _catalog) {
+      final k = '${s['src'] ?? ''}'.trim();
+      if (k.isNotEmpty && !catalogSrcs.contains(k)) catalogSrcs.add(k);
+    }
+    final itemSrcs = <String>[];
+    if (catalogSrcs.isEmpty) {
+      for (final it in _items) {
+        if (it.src.isNotEmpty && !itemSrcs.contains(it.src)) itemSrcs.add(it.src);
+      }
+    }
+    final srcs = <String>[...catalogSrcs, ...itemSrcs];
+    if (_srcFilter != null && !srcs.contains(_srcFilter)) srcs.add(_srcFilter!);
+    final activeFilters = _scopedSelectedFilters;
+    final shown = _srcFilter == null
+        ? _items
+        : _items.where((it) => canonicalSrc(it.src) == canonicalSrc(_srcFilter!)).toList();
     final body = AppStatusBar(
       child: Scaffold(
       backgroundColor: AppColors.bg,

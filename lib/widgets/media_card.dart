@@ -111,8 +111,9 @@ List<Badge> pickCardBadges(List<Badge> raw, {int max = 3}) {
   return sorted.take(max).toList();
 }
 
-/// 服务端 badges 三槽位叠层：tl 左上、bl 左下、br 右下。
-/// 每个槽位宽度受限、单项单行省略；同槽纵向依次排列，槽位间不重叠、不压标题、不出界。
+/// 服务端 badges 三槽位：tl 左上、bl 左下、br 右下。
+/// - tl（v5.16）同槽多个横向从左到右排列，放不下自动换行/限宽截断，不压右上 44px 按钮；
+/// - bl/br 保持纵向依次排列；整体最多 3 个，槽位间不重叠、不压标题、不出界。
 /// [bottomLeftExtra]/[bottomRightExtra] 用于保留原有的来源标签/时长集数标签。
 class CardBadgeSlots extends StatelessWidget {
   final List<Badge> badges;
@@ -154,10 +155,12 @@ class CardBadgeSlots extends StatelessWidget {
               child: ClipRect(
                 child: SingleChildScrollView(
                   physics: const NeverScrollableScrollPhysics(),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [for (final b in tl) _pill(b)],
+                  child: Wrap(
+                    spacing: 4,
+                    runSpacing: 2,
+                    alignment: WrapAlignment.start,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [for (final b in tl) BadgePill(b.text, tone: b.tone)],
                   ),
                 ),
               ),

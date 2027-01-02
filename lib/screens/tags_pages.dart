@@ -166,8 +166,23 @@ class _TagItemsPageState extends State<TagItemsPage> {
 
   Future<void> _load() async {
     try {
-      final rows = await MediaHubApi.instance.tagItems(tags: widget.tags, src: widget.src, excludeId: widget.excludeId);
-      if (mounted) setState(() { _items = rows; _loading = false; _error = ''; });
+      final src = (widget.src == null || widget.src!.trim().isEmpty)
+          ? null
+          : canonicalSrc(widget.src!.trim());
+      final exclude = widget.excludeId?.trim() ?? '';
+      var rows = await MediaHubApi.instance.tagItems(
+        tags: widget.tags,
+        src: src,
+        excludeId: exclude.isEmpty ? null : exclude,
+      );
+      // v5.16: 从详情点标签时带 exclude 排除当前条目；若排除后为空（该标签只有
+      // 当前这一条），回退不带 exclude 再请求一次，避免“刚从这个标签点进来却空列表”。
+      // 后端后续也会在排除后为空时不过滤，这里做客户端兜底，两者兼容。
+      if (rows.isEmpty && exclude.isNotEmpty) {
+        rows = await MediaHubApi.instance.tagItems(tags: widget.tags, src: src);
+      }
+      if (!mounted) return;
+      setState(() { _items = rows; _loading = false; _error = ''; });
     } catch (e) {
       if (mounted) setState(() { _loading = false; _error = '加载失败，点击重试'; });
     }
@@ -204,7 +219,14 @@ class _TagItemsPageState extends State<TagItemsPage> {
           : _error.isNotEmpty
               ? Center(child: TextButton(onPressed: () { setState(() { _loading = true; _error = ''; }); _load(); }, child: Text(_error, style: const TextStyle(color: AppColors.text3, fontSize: 12))))
           : _items.isEmpty
-              ? const Center(child: Text('该标签下暂时没有更多内容', style: TextStyle(color: AppColors.text3, fontSize: 12)))
+              ? Center(
+                  child: Text(
+                    (widget.excludeId != null && widget.excludeId!.trim().isNotEmpty)
+                        ? '该标签下暂无其它内容'
+                        : '该标签下暂时没有更多内容',
+                    style: const TextStyle(color: AppColors.text3, fontSize: 12),
+                  ),
+                )
               : GridView.builder(
                   padding: const EdgeInsets.fromLTRB(14, 10, 14, 28),
                   itemCount: _items.length,
