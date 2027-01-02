@@ -172,7 +172,7 @@ class _AuthorPageState extends State<AuthorPage> {
           ? await MediaHubApi.instance.t98Author(widget.name, page: _page)
           : widget.src == 'hjw' && widget.authorId.isNotEmpty
               ? await MediaHubApi.instance.hjwAuthor(widget.authorId, page: _page)
-              : await MediaHubApi.instance.sAuthor(widget.src, widget.name, page: _page);
+              : await MediaHubApi.instance.sAuthor(widget.src, widget.name, aid: widget.authorId, page: _page);
       if (!mounted) return;
       setState(() {
         _items.addAll(r.items);

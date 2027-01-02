@@ -1341,9 +1341,10 @@ extension MediaHubManageApi on MediaHubApi {
     }
   }
 
-  Future<ListResult> sAuthor(String src, String name, {int page = 1}) async {
+  Future<ListResult> sAuthor(String src, String name, {String aid = '', int page = 1}) async {
     final d = await MediaHubApi.instance._getJson(
-      '/api/s/author?src=${Uri.encodeQueryComponent(src)}&name=${Uri.encodeQueryComponent(name)}&page=$page',
+      '/api/s/author?src=${Uri.encodeQueryComponent(src)}&name=${Uri.encodeQueryComponent(name)}'
+      '${aid.isNotEmpty ? '&aid=${Uri.encodeQueryComponent(aid)}' : ''}&page=$page',
       timeout: const Duration(seconds: 30),
     );
     final raw = d is Map && d['items'] is List ? d['items'] as List : const [];

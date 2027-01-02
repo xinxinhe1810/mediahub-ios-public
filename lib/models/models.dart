@@ -133,6 +133,8 @@ class MediaItem {
   final int videos;
   /// 服务端下发的角标（含 slot/tone/priority）；为空时回退本地推导 badges。
   final List<Badge> serverBadges;
+  /// 服务端下发的右上角数量标（N图 / N视频），客户端只渲染不判断。
+  final List<String> counts;
 
   const MediaItem({
     required this.id,
@@ -159,6 +161,7 @@ class MediaItem {
     this.imgs = 0,
     this.videos = 0,
     this.serverBadges = const [],
+    this.counts = const [],
   });
 
   static int _countOf(dynamic v) {
@@ -195,6 +198,7 @@ class MediaItem {
       imgs: _countOf(j['imgs']),
       videos: _countOf(j['videos']),
       serverBadges: Badge.listFromJson(j['badges']),
+      counts: (j['counts'] is List) ? (j['counts'] as List).whereType<String>().toList() : const [],
     );
   }
 
@@ -552,6 +556,6 @@ extension MediaItemSrc on MediaItem {
     id: id, title: title, cover: cover, src: newSrc, type: type, author: author, desc: desc,
     eps: eps, score: score, caption: caption, duration: duration, downloaded: downloaded,
     follow: follow, washable: washable, wash: wash, dl: dl, sub: sub, date: date, kind: kind, route: route, vip: vip,
-    imgs: imgs, videos: videos, serverBadges: serverBadges,
+    imgs: imgs, videos: videos, serverBadges: serverBadges, counts: counts,
   );
 }

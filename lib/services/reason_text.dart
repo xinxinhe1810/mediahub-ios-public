@@ -13,6 +13,7 @@ const Map<String, String> kReasonNotices = {
   'login': '源站需要登录后才能查看',
   'paid': '该内容为付费内容，需付费解锁',
   'no_play': '该来源只有图集/文章，不支持播放',
+  'unsupported_play': '该来源不支持播放（插件未提供播放能力）',
   'no_video': '这条内容没有视频（图集/文章），无法播放',
   'local_missing': '本地文件不存在或已丢失',
   'empty': '',
@@ -39,6 +40,7 @@ String playReasonNotice(String reason) {
     case 'local_missing':
       return '本地文件缺失，无法播放';
     case 'no_play':
+    case 'unsupported_play':
     case 'no_video':
       return reasonNotice(reason);
     case 'not_found':

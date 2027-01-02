@@ -63,7 +63,7 @@ class BadgePill extends StatelessWidget {
         return Colors.white.withValues(alpha: .88);
       case 'dark':
       default:
-        return const Color(0x99000000);
+        return const Color(0xA6000000);
     }
   }
 
@@ -83,7 +83,7 @@ class BadgePill extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = _toneName();
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
       decoration: BoxDecoration(
         color: _bg(t),
         borderRadius: BorderRadius.circular(5),
@@ -278,7 +278,7 @@ class MediaCard extends StatelessWidget {
     }
     final img = MediaHubApi.coverUrl(src.isNotEmpty ? src : item.src, item);
     final badges = item.badges;
-    final countTags = imageTextTagLabels(item, src);
+    final countTags = item.counts.isNotEmpty ? item.counts : imageTextTagLabels(item, src);
     final card = _buildCard(img, badges, countTags);
     return ValueListenableBuilder<bool>(
       valueListenable: Privacy.enabled,
@@ -301,7 +301,7 @@ class MediaCard extends StatelessWidget {
       );
 
   Widget _cornerTag(String text) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
         decoration: BoxDecoration(
           color: const Color(0xA6000000),
           borderRadius: BorderRadius.circular(5),
@@ -352,13 +352,16 @@ class MediaCard extends StatelessWidget {
                   if (countTags.isNotEmpty)
                     Positioned.fill(child: MediaCountTags(labels: countTags)),
                   if (serverBadges.isNotEmpty)
-                    // 服务端 badges：按 tl/bl/br 三槽位渲染，保留来源/时长标签，避免与右上角按钮冲突。
+                    // 服务端 badges：按 tl/bl/br 三槽位渲染，保留来源标签；
+                    // 右下已有服务端时长/集数 badge 时不再叠本地 cornerTag，避免时长重影。
                     Positioned.fill(
                       child: CardBadgeSlots(
                         key: ValueKey('card-badges-${item.id}'),
                         badges: serverBadges,
                         bottomLeftExtra: _sourceTag(),
-                        bottomRightExtra: cornerText.isNotEmpty ? _cornerTag(cornerText) : null,
+                        bottomRightExtra: (serverBadges.any((b) => b.slot == 'br') || cornerText.isEmpty)
+                            ? null
+                            : _cornerTag(cornerText),
                       ),
                     )
                   else ...[

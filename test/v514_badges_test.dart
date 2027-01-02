@@ -56,6 +56,123 @@ void main() {
     DetailPage.debugWarmHook = null;
   });
 
+  group('v5.15 服务端时长 badge 与本地 corner 去重', () {
+    testWidgets('dy 卡片服务端 br 时长已存在时，本地时长不再重复渲染', (tester) async {
+      _setPhone(tester);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 240,
+              child: MediaCard(
+                item: MediaItem.fromJson({
+                  'id': 'dy1',
+                  'title': '抖阴视频',
+                  'duration': '2:29',
+                  'badges': [
+                    {'slot': 'br', 'text': '2:29', 'tone': 'white', 'priority': 22},
+                  ],
+                }),
+                src: 'dy',
+                videoRatio: true,
+              ),
+            ),
+          ),
+        ),
+      ));
+      await tester.pump();
+      expect(find.text('2:29'), findsOneWidget);
+      expect(find.text('dy'), findsOneWidget);
+    });
+
+    testWidgets('右上数量标以服务端 counts 为准，客户端不自行推算', (tester) async {
+      _setPhone(tester);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 240,
+              child: MediaCard(
+                item: MediaItem.fromJson({
+                  'id': 'srv1',
+                  'title': '服务端数量',
+                  'type': 'video',
+                  'imgs': 8,
+                  'videos': 1,
+                  'counts': ['3图'],
+                }),
+                src: 'mds',
+                videoRatio: false,
+              ),
+            ),
+          ),
+        ),
+      ));
+      await tester.pump();
+      expect(find.text('3图'), findsOneWidget);
+      expect(find.text('8图'), findsNothing);
+      expect(find.text('1视频'), findsNothing);
+    });
+
+    testWidgets('数量标只保留右上角一份（服务端 badges 不再下发 N图）', (tester) async {
+      _setPhone(tester);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 240,
+              child: MediaCard(
+                item: MediaItem.fromJson({
+                  'id': 'mds1',
+                  'title': 'mds 帖子',
+                  'type': 'gallery',
+                  'imgs': 8,
+                  'videos': 1,
+                  'badges': [
+                    {'slot': 'tl', 'text': '已预热', 'tone': 'info', 'priority': 30},
+                  ],
+                }),
+                src: 'mds',
+                videoRatio: false,
+              ),
+            ),
+          ),
+        ),
+      ));
+      await tester.pump();
+      expect(find.text('8图'), findsOneWidget);
+      expect(find.text('1视频'), findsOneWidget);
+      expect(find.text('已预热'), findsOneWidget);
+    });
+
+    testWidgets('服务端无 br 时仍渲染本地时长集数标签', (tester) async {
+      _setPhone(tester);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 240,
+              child: MediaCard(
+                item: MediaItem.fromJson({
+                  'id': 'x1',
+                  'title': '无 br badge',
+                  'duration': '3:10',
+                  'badges': [
+                    {'slot': 'bl', 'text': '视频', 'tone': 'info', 'priority': 10},
+                  ],
+                }),
+                src: 'tx',
+                videoRatio: true,
+              ),
+            ),
+          ),
+        ),
+      ));
+      await tester.pump();
+      expect(find.text('3:10'), findsOneWidget);
+    });
+  });
+
   group('v5.14 服务端 badges 解析与槽位渲染', () {
     test('解析 Badge 字段（text/tone/slot/priority），含图集已预热/未预热', () {
       final item = MediaItem.fromJson({
@@ -460,7 +577,7 @@ void main() {
       expect(bgOf('D'), AppColors.danger);
       expect(bgOf('E'), AppColors.success);
       expect(bgOf('F'), const Color(0xFFD9A441));
-      expect(bgOf('G'), const Color(0x99000000));
+      expect(bgOf('G'), const Color(0xA6000000));
       expect(bgOf('H'), Colors.white.withValues(alpha: .88));
     });
   });
