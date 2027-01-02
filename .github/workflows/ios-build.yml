@@ -14,6 +14,27 @@ permissions:
   contents: read
 
 jobs:
+  unit-test:
+    # 单元测试放 Ubuntu 跑，与 macOS 打包并行（纯 Dart widget 测试 linux 可跑，本地已用 linux 验证）
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run unit tests
+        run: flutter test --concurrency=2
+
   ios-build:
     runs-on: macos-latest
     timeout-minutes: 45
@@ -33,9 +54,6 @@ jobs:
 
       - name: Install dependencies
         run: flutter pub get
-
-      - name: Run unit tests
-        run: flutter test
 
       - name: Build iOS (no codesign)
         run: |
