@@ -18,6 +18,11 @@ class UiLayout {
   final bool showDuration;
   final int version;
 
+  /// 列表级布局覆盖：src -> {tab: mode}。
+  /// mode: text(单列纯文字) / single(单列图文) / grid16x9 / grid3x4。
+  /// 未配置的源/分类返回空串，调用方保持原有布局。
+  final Map<String, Map<String, String>> lists;
+
   const UiLayout({
     this.videoColumns = 2,
     this.galleryColumns = 2,
@@ -26,6 +31,7 @@ class UiLayout {
     this.showAuthor = true,
     this.showDuration = true,
     this.version = 1,
+    this.lists = const {'caoliu': {'20': 'text'}},
   });
 
   /// 内置默认：与后端默认返回同值。
@@ -61,6 +67,20 @@ class UiLayout {
   factory UiLayout.fromJson(Map<String, dynamic> j) {
     final cols = j['columns'] is Map ? j['columns'] as Map : const {};
     final card = j['card'] is Map ? j['card'] as Map : const {};
+    final lists = <String, Map<String, String>>{};
+    final rawLists = j['lists'];
+    if (rawLists is Map) {
+      rawLists.forEach((k, v) {
+        if (v is Map) {
+          final m = <String, String>{};
+          v.forEach((tk, tv) {
+            final mode = normalizeListMode('$tv');
+            if (mode.isNotEmpty) m['$tk'] = mode;
+          });
+          if (m.isNotEmpty) lists['$k'] = m;
+        }
+      });
+    }
     return UiLayout(
       videoColumns: _col(cols['video'], defaults.videoColumns),
       galleryColumns: _col(cols['gallery'], defaults.galleryColumns),
@@ -69,6 +89,7 @@ class UiLayout {
       showAuthor: _bool(card['showAuthor'], defaults.showAuthor),
       showDuration: _bool(card['showDuration'], defaults.showDuration),
       version: int.tryParse('${j['version'] ?? ''}') ?? defaults.version,
+      lists: rawLists is Map ? lists : defaults.lists,
     );
   }
 
@@ -83,8 +104,50 @@ class UiLayout {
           'showAuthor': showAuthor,
           'showDuration': showDuration,
         },
+        'lists': lists,
         'version': version,
       };
+
+  static String normalizeListMode(String raw) {
+    final v = raw.trim().toLowerCase();
+    switch (v) {
+      case 'text':
+      case 'text1':
+      case 'text_1':
+      case 'single_text':
+      case 'single-line-text':
+        return 'text';
+      case 'single':
+      case 'single_image':
+      case 'single_image_text':
+      case 'list':
+      case 'single-column':
+        return 'single';
+      case 'grid16x9':
+      case 'grid_16_9':
+      case 'grid2_16_9':
+      case '2col_16x9':
+      case '16x9':
+      case '16:9':
+        return 'grid16x9';
+      case 'grid3x4':
+      case 'grid_3_4':
+      case 'grid2_3_4':
+      case '2col_3x4':
+      case '3x4':
+      case '3:4':
+        return 'grid3x4';
+      default:
+        return '';
+    }
+  }
+
+  /// 取某源某 tab 的服务端下发布局；tab 可用 '*' 通配；没有返回 ''。
+  String layoutFor(String src, String tab) {
+    final m = lists[src];
+    if (m == null) return '';
+    return m[tab] ?? m['*'] ?? '';
+  }
 
   /// 启动时读缓存（优先使用缓存值；无缓存保持内置默认）。
   static Future<void> load() async {

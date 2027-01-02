@@ -287,7 +287,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
       expect(find.byKey(const ValueKey('player-ep-loading')), findsNothing, reason: '失败后清除切集提示');
       expect(find.text('选集 1/2'), findsOneWidget);
-      expect(find.textContaining('切换失败，已恢复第 1 集'), findsOneWidget);
+      expect(find.textContaining('切换失败'), findsOneWidget);
+      expect(find.textContaining('已恢复第 1 集'), findsOneWidget);
       expect(ep1.value.isPlaying, isTrue, reason: '失败后恢复上一集且可重试');
 
       await tester.pumpWidget(const SizedBox.shrink());

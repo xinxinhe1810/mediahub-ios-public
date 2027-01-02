@@ -199,6 +199,7 @@ class _AggListPageState extends State<AggListPage> {
     final temp = List<String>.from(_filters.toSet());
     var fq = '';
     final expanded = <String>{};
+    final collapsedTabs = <String>{};
     if (_srcFilter != null) expanded.add(_srcFilter!);
     for (final f in temp) { final src = AggFilterCodec.srcOf(f); if (src.isNotEmpty) expanded.add(src); }
     await showModalBottomSheet<void>(
@@ -292,6 +293,9 @@ class _AggListPageState extends State<AggListPage> {
                                             final tk = AggFilterEntry(src, tabKey).key;
                                             final cats = _visibleCats(t);
                                             final tabSel = temp.contains(tk);
+                                            final collapseKey = '$src|$tabKey';
+                                            final showCats = cats.isNotEmpty &&
+                                                (q.isNotEmpty || !collapsedTabs.contains(collapseKey));
                                             return Column(
                                               crossAxisAlignment: CrossAxisAlignment.start,
                                               children: [
@@ -333,7 +337,30 @@ class _AggListPageState extends State<AggListPage> {
                                                               ),
                                                             ),
                                                           ),
-                                                          const SizedBox(width: 6),
+                                                          if (cats.isNotEmpty)
+                                                            SizedBox(
+                                                              width: 34,
+                                                              height: 34,
+                                                              child: IconButton(
+                                                                key: ValueKey('agg-filter-tab-toggle-$src-$tabKey'),
+                                                                padding: EdgeInsets.zero,
+                                                                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                                                                tooltip: showCats ? '收起二级分类' : '展开二级分类',
+                                                                onPressed: () => setSheet(() {
+                                                                  if (collapsedTabs.contains(collapseKey)) {
+                                                                    collapsedTabs.remove(collapseKey);
+                                                                  } else {
+                                                                    collapsedTabs.add(collapseKey);
+                                                                  }
+                                                                }),
+                                                                icon: Icon(
+                                                                  showCats ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                                                                  size: 20,
+                                                                  color: AppColors.text3,
+                                                                ),
+                                                              ),
+                                                            ),
+                                                          const SizedBox(width: 2),
                                                           Icon(
                                                             tabSel ? Icons.check_circle_rounded : Icons.radio_button_unchecked,
                                                             size: 20,
@@ -345,7 +372,7 @@ class _AggListPageState extends State<AggListPage> {
                                                   ),
                                                 ),
                                                 // 二级分类缩进展示（选二级不勾选父 tab）
-                                                if (cats.isNotEmpty)
+                                                if (showCats)
                                                   Padding(
                                                     padding: const EdgeInsets.only(top: 6, left: 18, bottom: 2),
                                                     child: Wrap(

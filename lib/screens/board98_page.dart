@@ -8,6 +8,7 @@ import '../models/models.dart';
 import '../theme/tokens.dart';
 import '../services/ui_layout.dart';
 import '../widgets/media_card.dart';
+import '../widgets/top_tab_bar.dart';
 import '../widgets/route_image.dart';
 import '../widgets/privacy_eye.dart';
 import 'author_gallery_pages.dart';
@@ -100,6 +101,10 @@ class _Board98PageState extends State<Board98Page> {
 
   @override
   Widget build(BuildContext context) {
+    final _lmode = UiLayout.current.layoutFor('98t', '$_fid');
+    final _cols = _lmode == 'single' ? 1 : ((_lmode == 'grid16x9' || _lmode == 'grid3x4') ? 2 : UiLayout.current.postColumns);
+    final _aspect = _lmode == 'grid16x9' ? 16 / 9 : 3 / 4;
+
     return Scaffold(
       backgroundColor: AppColors.bg,
       body: SafeArea(
@@ -132,28 +137,17 @@ class _Board98PageState extends State<Board98Page> {
                 ],
               ),
             ),
-            SizedBox(
-              height: 38,
-              child: ListView.separated(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                scrollDirection: Axis.horizontal,
-                itemCount: _boards.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 6),
-                itemBuilder: (_, i) {
-                  final b = _boards[i];
-                  final fid = int.tryParse('${b['fid']}') ?? 0;
-                  final on = fid == _fid;
-                  return ChoiceChip(
-                    label: Text('${b['name'] ?? fid}', style: TextStyle(fontSize: 11, color: on ? Colors.white : AppColors.text2)),
-                    selected: on,
-                    selectedColor: AppColors.brand,
-                    backgroundColor: Colors.white,
-                    side: BorderSide(color: on ? AppColors.brand : AppColors.border),
-                    showCheckmark: false,
-                    onSelected: (_) => _load(reset: true, fid: fid),
-                  );
-                },
-              ),
+            TopTabBar(
+              items: [
+                for (final b in _boards)
+                  TopTabItem('${b['fid']}', '${b['name'] ?? b['fid']}',
+                      selected: (int.tryParse('${b['fid']}') ?? 0) == _fid),
+              ],
+              keyPrefix: 'board98',
+              onSelect: (k) {
+                final fid = int.tryParse(k) ?? 155;
+                if (fid != _fid) _load(reset: true, fid: fid);
+              },
             ),
             Expanded(
               child: SwipeFollowPane(
@@ -178,13 +172,13 @@ class _Board98PageState extends State<Board98Page> {
                             padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
                             itemCount: _items.length + (_loadingMore ? 1 : 0),
                             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: UiLayout.current.postColumns,
+                              crossAxisCount: _cols,
                               mainAxisSpacing: 14,
                               crossAxisSpacing: 12,
                               mainAxisExtent: mediaGridMainAxisExtent(
                                 context,
-                                columns: UiLayout.current.postColumns,
-                                imageAspect: 3 / 4,
+                                columns: _cols,
+                                imageAspect: _aspect,
                                 padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
                                 crossAxisSpacing: 12,
                                 contentHeight: 66,
@@ -199,7 +193,7 @@ class _Board98PageState extends State<Board98Page> {
                                 key: ValueKey('post-card-${it.id}'),
                                 item: it,
                                 src: '98t',
-                                videoRatio: false,
+                                videoRatio: _lmode == 'grid16x9',
                                 onTap: () => Navigator.of(context).push(CupertinoPageRoute(
                                   builder: (_) => Thread98Page(tid: it.id, title: it.title),
                                 )),

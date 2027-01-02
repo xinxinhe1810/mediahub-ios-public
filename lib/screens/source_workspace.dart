@@ -1025,10 +1025,110 @@ class _SourceTabPageState extends State<_SourceTabPage> with AutomaticKeepAliveC
         ),
       );
     }
+    final _lmode = UiLayout.current.layoutFor(s.key, _tabKey);
+    if (_lmode == 'text') {
+      // v5.17: 服务端下发 mode=text：单列纯文字列表，不渲染图片、不用占位图
+      return RefreshIndicator(
+        color: AppColors.brand,
+        onRefresh: () => _load(reset: true),
+        child: ListView.separated(
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
+          itemCount: _items.length + (_loadingMore ? 1 : 0),
+          separatorBuilder: (_, __) => const SizedBox(height: 8),
+          itemBuilder: (_, i) {
+            if (i >= _items.length) {
+              return const Padding(
+                padding: EdgeInsets.all(12),
+                child: Center(child: CupertinoActivityIndicator(radius: 12)),
+              );
+            }
+            final it = _items[i];
+            return Material(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(12),
+              child: InkWell(
+                key: ValueKey('text-post-${it.id}'),
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => _open(it),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        it.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, height: 1.35),
+                      ),
+                      if (it.author.isNotEmpty || it.desc.isNotEmpty) ...[
+                        const SizedBox(height: 5),
+                        Text(
+                          [
+                            if (it.author.isNotEmpty) it.author,
+                            if (it.desc.isNotEmpty) it.desc.replaceAll('\n', ' '),
+                          ].join(' · '),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 11.5, color: AppColors.text3, height: 1.35),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      );
+    }
+    if (_lmode == 'single') {
+      // v5.18: 服务端下发 mode=single：单列图文大卡片
+      final aspect = s.ratio == 'image' ? 3 / 4 : 16 / 9;
+      return RefreshIndicator(
+        color: AppColors.brand,
+        onRefresh: () => _load(reset: true),
+        child: GridView.builder(
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
+          itemCount: _items.length + (_loadingMore ? 1 : 0),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 1,
+            mainAxisSpacing: 14,
+            mainAxisExtent: mediaGridMainAxisExtent(
+              context,
+              columns: 1,
+              imageAspect: aspect,
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
+              crossAxisSpacing: 12,
+              contentHeight: 66,
+            ),
+          ),
+          itemBuilder: (_, i) {
+            if (i >= _items.length) {
+              return const Center(child: CupertinoActivityIndicator(radius: 12));
+            }
+            final it = _items[i];
+            return MediaCard(
+              key: ValueKey('single-card-${it.id}'),
+              item: it,
+              src: s.key,
+              videoRatio: aspect > 0.5,
+              onTap: () => _open(it),
+            );
+          },
+        ),
+      );
+    }
     if (s.isThreadLayout) {
       // v5.0: 帖子（98堂/海角/草榴等）改为 2 列网格，与图集/图文一致；列数读服务端下发配置。
       final layout = UiLayout.current;
-      final cols = layout.postColumns;
+      final _forceGrid = _lmode == 'grid16x9' || _lmode == 'grid3x4';
+      final cols = _forceGrid ? 2 : layout.postColumns;
+      final _posAspect = _lmode == 'grid16x9' ? 16 / 9 : 3 / 4;
       return RefreshIndicator(
         color: AppColors.brand,
         onRefresh: () => _load(reset: true),
@@ -1044,7 +1144,7 @@ class _SourceTabPageState extends State<_SourceTabPage> with AutomaticKeepAliveC
             mainAxisExtent: mediaGridMainAxisExtent(
               context,
               columns: cols,
-              imageAspect: 3 / 4,
+              imageAspect: _posAspect,
               padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
               crossAxisSpacing: 12,
               contentHeight: 66,
@@ -1059,7 +1159,7 @@ class _SourceTabPageState extends State<_SourceTabPage> with AutomaticKeepAliveC
               key: ValueKey('post-card-${it.id}'),
               item: it,
               src: s.key,
-              videoRatio: false,
+              videoRatio: _lmode == 'grid16x9',
               onTap: () => _open(it),
             );
           },
@@ -1067,9 +1167,16 @@ class _SourceTabPageState extends State<_SourceTabPage> with AutomaticKeepAliveC
       );
     }
     // v4.2: 短剧类统一 3:4 竖封面，普通视频/电影列表保留 16:9
-    final video = s.isVideoRatio && s.group != '短剧类';
+    var video = s.isVideoRatio && s.group != '短剧类';
     final layout = UiLayout.current;
-    final cols = s.ratio == 'image' ? layout.galleryColumns : layout.videoColumns;
+    var cols = s.ratio == 'image' ? layout.galleryColumns : layout.videoColumns;
+    if (_lmode == 'grid16x9') {
+      cols = 2;
+      video = true;
+    } else if (_lmode == 'grid3x4') {
+      cols = 2;
+      video = false;
+    }
     return RefreshIndicator(
       color: AppColors.brand,
       onRefresh: () => _load(reset: true),

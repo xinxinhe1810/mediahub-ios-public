@@ -212,8 +212,6 @@ class MediaItem {
       list.add('下载中');
     } else if (downloaded) {
       list.add('已入库');
-    } else if (type == 'video') {
-      list.add('可播放');
     }
     if (follow) list.add('追更中');
     if (wash > 0 && wash < 100) list.add('洗版中');

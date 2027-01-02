@@ -412,6 +412,18 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('agg-filter-btn')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
+        // v5.17: 有二级分类的一级 tab 支持展开/收起
+        expect(find.byKey(const ValueKey('agg-filter-cat-tx-tag-剧情')), findsOneWidget);
+        final txToggle = find.byKey(const ValueKey('agg-filter-tab-toggle-tx-tag'));
+        await tester.ensureVisible(txToggle);
+        await tester.tap(txToggle);
+        await tester.pump();
+        expect(find.byKey(const ValueKey('agg-filter-cat-tx-tag-剧情')), findsNothing,
+            reason: '收起后隐藏二级分类');
+        await tester.tap(txToggle);
+        await tester.pump();
+        expect(find.byKey(const ValueKey('agg-filter-cat-tx-tag-剧情')), findsOneWidget,
+            reason: '再次点击展开二级分类');
         final txSecond = find.byKey(const ValueKey('agg-filter-cat-tx-tag-剧情'));
         await tester.ensureVisible(txSecond);
         await tester.tap(txSecond);

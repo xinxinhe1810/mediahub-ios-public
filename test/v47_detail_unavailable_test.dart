@@ -306,7 +306,7 @@ void main() {
 
       expect(m3u8Hits, 1, reason: '正常态进页预加载');
       expect(warmCalls, 1);
-      expect(find.text('可播放'), findsOneWidget);
+      expect(find.text('可播放'), findsNothing, reason: 'v5.17 起详情页不再显示可播放标签');
       expect(find.text('立即播放'), findsOneWidget);
       expect(find.byKey(const ValueKey('detail-notice')), findsNothing);
     });

@@ -12,6 +12,7 @@ import '../player/local_hls_proxy.dart';
 import '../player/mh_video.dart';
 import '../services/playback_resume.dart';
 import '../services/playback_settings.dart';
+import '../services/reason_text.dart';
 import '../services/route_prefs.dart';
 import '../state/privacy.dart';
 import '../theme/tokens.dart';
@@ -21,6 +22,14 @@ import '../widgets/privacy_eye.dart';
 import '../widgets/route_image.dart';
 import '../screens/detail_page.dart';
 import '../screens/player_page.dart';
+
+String _feedPlayErrorText(Object e) {
+  if (e is PlayResolveException) {
+    return e.notice.isNotEmpty ? e.notice : playReasonNotice(e.reason);
+  }
+  if (e is TimeoutException) return reasonNotice('timeout');
+  return '播放失败';
+}
 
 /// 推荐流共享视图（全站 + 单源复用）：纵向 PageView、起播/预取/预加载、
 /// 进度条/时间、轻点暂停、双击喜欢、长按 2x、左右滑进详情、图集不可播提示。
@@ -681,9 +690,9 @@ class _FeedViewState extends State<FeedView> with WidgetsBindingObserver {
             await c.seekTo(Duration(seconds: sec));
           }
         } catch (_) {}
-      } catch (_) {
+      } catch (e) {
         try { await created?.dispose(); } catch (_) {}
-        if (mounted) setState(() => _notice[i] = '播放失败 · 点击重试');
+        if (mounted) setState(() => _notice[i] = '${_feedPlayErrorText(e)} · 点击重试');
       } finally {
         _loading.remove(i);
       }

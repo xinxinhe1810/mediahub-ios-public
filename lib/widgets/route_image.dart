@@ -23,6 +23,10 @@ class RouteImage extends StatefulWidget {
   /// 加载中占位（默认灰色骨架；图集网格可传统一占位 widget）。
   final Widget? placeholder;
 
+  /// 全局图片自愈广播：放大图原图加载成功后通知，失败的缩略图自动重试。
+  static final ValueNotifier<int> healTick = ValueNotifier<int>(0);
+  static void broadcastHeal() => healTick.value++;
+
   /// 测试注入：模拟唯一 WebView 槽位已被其它图片占用（验证 busy 上报）。
   static bool debugForceWebViewBusy = false;
 
@@ -54,6 +58,8 @@ class _RouteImageState extends State<RouteImage> {
   int _resolveSeq = 0;
   int _webAttempt = 0;
   int _decodeRetry = 0;
+  int _retryNonce = 0;
+  bool _retrying = false;
   DateTime? _t0;
   bool _reported = false;
   bool _errReported = false;
@@ -64,6 +70,7 @@ class _RouteImageState extends State<RouteImage> {
     _cur = MediaHubApi.imageUrl(widget.url);
     _route = MediaHubApi.localImageRoute(_cur);
     _resolveRoute();
+    RouteImage.healTick.addListener(_onHealTick);
   }
 
   @override
@@ -167,6 +174,36 @@ class _RouteImageState extends State<RouteImage> {
     if (_route.isEmpty) _resolveRoute();
   }
 
+  Future<void> _retry() async {
+    if (_retrying) return;
+    _retrying = true;
+    _slowTimer?.cancel();
+    _webAttempt++;
+    _webTimer?.cancel();
+    _webCtrl = null;
+    _webBusy = false;
+    _webBytes = null;
+    _releaseWebSlot();
+    try {
+      final cw = widget.cacheWidth;
+      await DiskImageCache.delete(widget.src, _cur, w: cw);
+    } catch (_) {}
+    if (!mounted) { _retrying = false; return; }
+    setState(() {
+      _retryNonce++;
+      _failed = false;
+      _loaded = false;
+      _decodeRetry = 0;
+      _reported = false;
+      _errReported = false;
+      _cur = MediaHubApi.imageUrl(widget.url);
+      _route = MediaHubApi.localImageRoute(_cur);
+      _t0 = null;
+    });
+    _retrying = false;
+    if (_route.isEmpty) _resolveRoute();
+  }
+
   Future<void> _toggleManual() async {
     if (widget.src.isEmpty || _route == 'local' || widget.url.contains('/files/')) return;
     final target = _route == 'direct' ? 'proxy' : 'direct';
@@ -225,6 +262,7 @@ class _RouteImageState extends State<RouteImage> {
 
   @override
   void dispose() {
+    RouteImage.healTick.removeListener(_onHealTick);
     _slowTimer?.cancel();
     _webTimer?.cancel();
     _webBusy = false;
@@ -476,6 +514,11 @@ class _RouteImageState extends State<RouteImage> {
     );
   }
 
+  void _onHealTick() {
+    if (!mounted || !_failed || _retrying) return;
+    _retry();
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_cur.isEmpty) {
@@ -513,7 +556,7 @@ class _RouteImageState extends State<RouteImage> {
             width: cw,
             policy: ResizeImagePolicy.fit,
           ),
-          key: ValueKey('$_cur#$_decodeRetry'),
+          key: ValueKey('$_cur#$_decodeRetry#$_retryNonce'),
           fit: widget.fit,
           gaplessPlayback: true,
       frameBuilder: (_, child, frame, wasSync) {

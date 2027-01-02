@@ -218,20 +218,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   /// 按手动线路偏好调用 playInfo（direct=直连CDN / client=客户端直连 / proxy=NAS 代理）。
   /// [preferRoute]：同源上次成功线路，直接复用不重测速；失败由 playInfo 内部回退排序逻辑。
-  Future<PlayInfo> _playInfoFor({required int ep, String? epid, required String? manual, String? preferRoute}) =>
+  Future<PlayInfo> _playInfoFor({required int ep, String? epid, required String? manual, String? preferRoute, bool forceRefresh = false}) =>
       MediaHubApi.instance.playInfo(widget.src, widget.id,
           ep: ep,
           epid: epid,
           forceProxy: manual == 'proxy',
           forceDirect: manual == 'direct',
           forceClient: manual == 'client',
-          preferRoute: manual == null ? preferRoute : null);
+          preferRoute: manual == null ? preferRoute : null,
+          forceRefresh: forceRefresh);
 
   /// 单集播放地址解析：内嵌直链（caoliu 等）直接用原地址，其余按 playInfo 走服务端。
-  Future<PlayInfo> _infoForEpisode(Episode? ep, int epNo, {String? manual, String? preferRoute}) {
+  Future<PlayInfo> _infoForEpisode(Episode? ep, int epNo, {String? manual, String? preferRoute, bool forceRefresh = false}) {
     final direct = ep?.directUrl.trim() ?? '';
     if (direct.isNotEmpty) return Future.value(PlayInfo(direct, const {}, 'direct'));
-    return _playInfoFor(ep: epNo, epid: _epidOrNull(ep, epNo), manual: manual, preferRoute: preferRoute);
+    return _playInfoFor(ep: epNo, epid: _epidOrNull(ep, epNo), manual: manual, preferRoute: preferRoute, forceRefresh: forceRefresh);
   }
 
   /// 播放成功写回该源上次成功线路（local 不记录，不影响本地直链）。
@@ -298,16 +299,33 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     try {
       final manual = _manualPref ?? await RoutePrefs.manualVideo(widget.src);
       final last = manual == null ? await LastRouteStore.get(widget.src) : null;
-      // 走 playInfo 预热缓存（_prefetchNext 已提前解析并 HEAD 预热）；命中时不回源
-      final info = await _infoForEpisode(ep, targetEp, manual: manual, preferRoute: last?.route);
-      unawaited(_rememberRoute(info));
       final savedSec = await PlaybackResume.load(widget.src, widget.id, ep: targetEp);
-      nextCtrl = _makeController(info.url, info.headers);
-      await _initController(nextCtrl);
-      await nextCtrl.setVolume(_volume);
-      await nextCtrl.setMuted(_muted);
-      await nextCtrl.setPlaybackSpeed(_speed);
-      if (savedSec > 3) await nextCtrl.seekTo(Duration(seconds: savedSec));
+      PlayInfo info = const PlayInfo('', {}, 'proxy');
+      Object? lastErr;
+      // 有些源（ht 等）直链签名/CDN 域名寿命短，预取缓存可能已失效：初始化失败时强制刷新一次
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try {
+          info = await _infoForEpisode(ep, targetEp,
+              manual: manual, preferRoute: last?.route, forceRefresh: attempt > 0);
+          final c = _makeController(info.url, info.headers);
+          await _initController(c);
+          await c.setVolume(_volume);
+          await c.setMuted(_muted);
+          await c.setPlaybackSpeed(_speed);
+          if (savedSec > 3) await c.seekTo(Duration(seconds: savedSec));
+          nextCtrl = c;
+          break;
+        } catch (e) {
+          lastErr = e;
+          try {
+            await nextCtrl?.dispose();
+          } catch (_) {}
+          nextCtrl = null;
+          if (attempt == 1 || ep.directUrl.trim().isNotEmpty) rethrow;
+        }
+      }
+      if (nextCtrl == null) throw lastErr ?? StateError('switch failed');
+      unawaited(_rememberRoute(info));
       final oldCtrl = _controller;
       final ownedOld = _ownsController;
       // 新集已 ready：暂停旧集（保留画面），再起播新集并替换，避免双音轨
@@ -342,7 +360,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _lastPos = Duration.zero;
       _recordHistory(ep: targetEp);
       _prefetchNext(targetEp);
-    } catch (_) {
+    } catch (e) {
       try { await nextCtrl?.dispose(); } catch (_) {}
       if (widget.src.isNotEmpty && widget.id.isNotEmpty) {
         MediaHubApi.instance.reportRoute(widget.src, 'video', _route,
@@ -355,11 +373,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         _pendingEp = prevEp;
         _curEp = prevEp;
       });
-      // 切集失败：恢复上一集（画面/进度未销毁）并提示
+      // 切集失败：恢复上一集（画面/进度未销毁）并提示（带具体原因）
       if (_controller.value.isInitialized && !_controller.value.isPlaying) {
         try { await _playRespectingPrivacy(_controller); } catch (_) {}
       }
-      _toast('第 $targetEp 集切换失败，已恢复第 $prevEp 集');
+      final why = e is PlayResolveException
+          ? (e.notice.isNotEmpty ? e.notice : playReasonNotice(e.reason))
+          : (e is TimeoutException ? reasonNotice('timeout') : '$e');
+      _toast('第 $targetEp 集切换失败：$why，已恢复第 $prevEp 集');
       _scheduleHide();
     }
   }

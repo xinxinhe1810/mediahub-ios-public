@@ -662,13 +662,14 @@ class _DetailPageState extends State<DetailPage> {
                                         ),
                                       ),
                                     ),
-                                    Positioned(
-                                      left: 10,
-                                      bottom: 10,
-                                      child: BadgePill(d.blocked
-                                          ? (d.paidVideo ? d.lockedLabel : '不可播放')
-                                          : (pureGallery ? '图集 ${d.imgs.length} 张' : (canPlay ? '可播放' : '不可播放'))),
-                                    ),
+                                    if (d.blocked || pureGallery || !canPlay)
+                                      Positioned(
+                                        left: 10,
+                                        bottom: 10,
+                                        child: BadgePill(d.blocked
+                                            ? (d.paidVideo ? d.lockedLabel : '不可播放')
+                                            : (pureGallery ? '图集 ${d.imgs.length} 张' : '不可播放')),
+                                      ),
                                     if (!d.blocked && _preloadState != _PreloadTagState.hidden)
                                       Positioned(
                                         right: 10,

@@ -961,9 +961,13 @@ extension MediaHubPlayInfoApi on MediaHubApi {
   /// 4. v4.8: 内存未命中时读磁盘缓存，命中立即返回并后台静默刷新。
   /// [preferRoute]：同源上次成功线路（client/direct/proxy），软优先：先按它解析，
   /// 失败（超时/异常/无可播）自动回退原测速排序逻辑；不写入缓存 key（结果可复用）。
-  Future<PlayInfo> playInfo(String src, String id, {int ep = 1, String? epid, bool forceProxy = false, bool forceDirect = false, bool forceClient = false, String? preferRoute}) async {
+  Future<PlayInfo> playInfo(String src, String id, {int ep = 1, String? epid, bool forceProxy = false, bool forceDirect = false, bool forceClient = false, String? preferRoute, bool forceRefresh = false}) async {
     final key = '$src|$id|$ep|${epid ?? ''}|${forceProxy ? 1 : 0}|${forceDirect ? 1 : 0}|${forceClient ? 1 : 0}';
     final now = DateTime.now().millisecondsSinceEpoch;
+    if (forceRefresh) {
+      _cache.remove(key);
+      _disk.remove(key);
+    }
     final hit = _cache[key];
     if (hit != null && now < hit.exp) {
       _cache.remove(key);
@@ -980,7 +984,7 @@ extension MediaHubPlayInfoApi on MediaHubApi {
       _cache[key] = mem;
       return mem.info;
     }
-    final diskInfo = _diskHit(key, now);
+    final diskInfo = forceRefresh ? null : _diskHit(key, now);
     if (diskInfo != null) {
       final dExp = int.tryParse('${_disk[key]?['exp'] ?? 0}') ?? now;
       _cache.remove(key);

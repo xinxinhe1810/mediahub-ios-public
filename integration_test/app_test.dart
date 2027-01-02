@@ -348,7 +348,7 @@ void main() {
       ),
     ));
     await settle(tester);
-    expect(find.text('可播放'), findsOneWidget, reason: '无 eps 但 m3u8 可播');
+    expect(find.text('可播放'), findsNothing, reason: 'v5.17 起不再显示可播放标签');
     expect(find.text('立即播放'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('detail-play-overlay')));
